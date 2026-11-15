@@ -83,6 +83,7 @@ export async function startHookSession(t, backend, extraEnv = {}) {
     ARMORIQ_ORG_MODE: "enforce",
     ARMORIQ_BACKEND_URL: backend.url,
     ARMORIQ_CSRG_URL: backend.url,
+    ARMORCLAUDE_DEBUG: "1",
     ...(process.env.NODE_OPTIONS ? { NODE_OPTIONS: process.env.NODE_OPTIONS } : {}),
     ...extraEnv,
   };
@@ -95,11 +96,13 @@ export async function startHookSession(t, backend, extraEnv = {}) {
   });
   await waitFor(() => existsSync(daemonSocketPath(dataDir)), 10_000, "the daemon socket");
   const sessionId = randomUUID();
+  const stderr = [];
   const hook = (payload) =>
     new Promise((resolve, reject) => {
       const child = spawn(process.execPath, [hookRouter], { env, stdio: ["pipe", "pipe", "pipe"] });
       let stdout = "";
       child.stdout.on("data", (c) => (stdout += c));
+      child.stderr.on("data", (c) => stderr.push(c.toString()));
       child.on("error", reject);
       child.on("exit", (code) => {
         if (code !== 0) reject(new Error(`${payload.hook_event_name} exited ${code}`));
@@ -107,5 +110,5 @@ export async function startHookSession(t, backend, extraEnv = {}) {
       });
       child.stdin.end(JSON.stringify({ session_id: sessionId, ...payload }));
     });
-  return { env, dataDir, sessionId, hook };
+  return { env, dataDir, sessionId, hook, stderr };
 }
