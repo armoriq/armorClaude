@@ -516,3 +516,34 @@ test("in capture mode with no active v2 policy the directive says nothing is blo
   const directive = await capturePrompt(t, { orgId: "org-test", agents: [] });
   assert.match(directive, /The current policy blocks none of them/);
 });
+
+test("the PreToolUse hook applies a workspace folder rule to direct and shell reads", async (t) => {
+  const bundle = structuredClone(BUNDLE);
+  bundle.agents[0].policy.document.statements = [
+    {
+      id: "folder-policy",
+      subject: null,
+      match: { capability: "files" },
+      effect: "block",
+      conditions: [{ field: "path", op: "glob", value: "fixtures/private/**" }],
+      expiresAt: "never",
+      provenance: { ruleKey: "files", variant: 0, source: "yaml", layer: "agent" },
+    },
+  ];
+  const backend = await v2Backend(randomUUID(), { bundle: () => [200, bundle] });
+  const { hook } = await startHookSession(t, backend);
+  const cwd = "/workspace";
+  const pre = (tool_name, tool_input) =>
+    hook({ hook_event_name: "PreToolUse", tool_name, tool_input, cwd });
+
+  const read = await pre("Read", { file_path: path.join(cwd, "fixtures/private/sample.txt") });
+  const shell = await pre("Bash", { command: 'cat "fixtures/private/sample.txt"' });
+  assert.equal(decisionOf(read), "deny");
+  assert.equal(decisionOf(shell), "deny");
+  assert.match(reasonOf(read), /block:files#0/);
+  assert.match(reasonOf(shell), /block:files#0/);
+  assert.equal(
+    decisionOf(await pre("Bash", { command: "cat fixtures/public/sample.txt" })),
+    "allow"
+  );
+});
