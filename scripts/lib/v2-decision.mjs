@@ -1,4 +1,7 @@
-import { buildAuthHeaders, isPlainObject, sha256Hex } from "./common.mjs";
+import path from "node:path";
+import { homedir } from "node:os";
+import { shellPathOperands } from "./shell-guard.mjs";
+import { buildAuthHeaders, isPlainObject, normalizeToolName, sha256Hex } from "./common.mjs";
 import { enforceCall } from "./backend-client.mjs";
 import { getSdkClient } from "./intent.mjs";
 import { sdkModule } from "./sdk.mjs";
@@ -133,7 +136,7 @@ export const signedOutReason = (config) =>
 export const orgModeUnknownReason = () =>
   `ArmorClaude: ArmorIQ has not confirmed this org's enforcement mode, so tools that change files or run commands are blocked. Reads still work. Start a new session once ArmorIQ is reachable. If this keeps happening, run: ${statusCommand()}`;
 
-export async function decideV2(config, toolName, toolArgs) {
+export async function decideV2(config, toolName, toolArgs, workspace) {
   const ir = await loadPolicyIr();
   const { PolicyBundleCache } = sdkModule("policy-bundle");
   if (typeof PolicyBundleCache !== "function" || typeof ir?.evaluate !== "function") {
@@ -148,6 +151,7 @@ export async function decideV2(config, toolName, toolArgs) {
     ...v2Call(toolName),
     arguments: isPlainObject(toolArgs) ? toolArgs : {},
     userEmail: config.userEmail || undefined,
+    workspace,
   };
   const state = await bundleState(config, read, call);
   if (signedOut(config)) {
@@ -273,13 +277,40 @@ function callInputs(agent, call, known) {
     base.member = { email: call.userEmail, ...(known && { membershipId: known.membershipId }) };
   }
   if (call.mcpServer) base.qualifiedName = `mcp__${call.mcpServer}__${call.tool}`;
-  if (!known.length) return [base];
-  return known.map((t) => ({
-    ...base,
-    schemaHash: t.schemaHash,
-    capabilities: t.capabilities,
-    ...(t.qualifiedName &&
-      (!call.mcpServer || t.server === call.mcpServer) && { qualifiedName: t.qualifiedName }),
+  const inputs = known.length
+    ? known.map((t) => ({
+        ...base,
+        schemaHash: t.schemaHash,
+        capabilities: t.capabilities,
+        ...(t.qualifiedName &&
+          (!call.mcpServer || t.server === call.mcpServer) && { qualifiedName: t.qualifiedName }),
+      }))
+    : [base];
+  return inputs.flatMap((input) => fileInputs(input, call.mcpServer, call.workspace));
+}
+
+function fileFacts(file, cwd, workspace) {
+  const home = homedir();
+  const expanded = file === "~" || file.startsWith("~/") ? home + file.slice(1) : file;
+  const absolute = path.isAbsolute(expanded)
+    ? path.normalize(expanded)
+    : cwd
+      ? path.resolve(cwd, expanded)
+      : null;
+  if (!absolute) return [{ path: path.normalize(file) }];
+  const relative = workspace ? path.relative(workspace, absolute) : null;
+  const inside =
+    relative !== null &&
+    relative !== ".." &&
+    !relative.startsWith(`..${path.sep}`) &&
+    !path.isAbsolute(relative);
+  const names = new Set([absolute]);
+  if (inside && relative) names.add(relative);
+  if (absolute === home || absolute.startsWith(home + path.sep))
+    names.add(`~${absolute.slice(home.length)}`);
+  return [...names].map((name) => ({
+    path: name,
+    ...(relative === null ? {} : { withinWorkspace: inside }),
   }));
 }
 
@@ -290,6 +321,41 @@ function requiresServerReview(agent, call) {
       (tool) => tool.server === call.mcpServer && tool.reviewRequired === true
     )
   );
+}
+
+function fileInputs(input, mcpServer, workspace) {
+  if (mcpServer) return [input];
+  const args = input.arguments;
+  const direct = [args.file_path, args.filePath, args.path, args.notebook_path].find(
+    (value) => typeof value === "string" && value.length > 0
+  );
+  const shell = normalizeToolName(input.tool) === "bash";
+  const cwd =
+    shell && typeof args.workdir === "string"
+      ? workspace
+        ? path.resolve(workspace, args.workdir)
+        : path.isAbsolute(args.workdir)
+          ? args.workdir
+          : undefined
+      : workspace;
+  const paths = direct
+    ? [direct]
+    : shell
+      ? shellPathOperands(args.command).filter(
+          (value) => value.includes("/") && !value.includes("://") && !value.includes("$")
+        )
+      : [];
+  const capabilities = [...new Set([...(input.capabilities ?? []), "files"])];
+  return [
+    input,
+    ...paths.flatMap((file) =>
+      fileFacts(file, cwd, workspace).map((derived) => ({
+        ...input,
+        derived,
+        capabilities,
+      }))
+    ),
+  ];
 }
 
 function candidateTools(tools, call) {

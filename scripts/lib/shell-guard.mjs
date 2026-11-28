@@ -65,7 +65,7 @@ function lex(command) {
   return tokens;
 }
 
-function simpleCommands(tokens) {
+function simpleCommands(tokens, { includeInputRedirects = false } = {}) {
   const commands = [{ argv: [], redirects: [] }];
   for (let i = 0; i < tokens.length; i++) {
     const { op, word } = tokens[i];
@@ -74,10 +74,24 @@ function simpleCommands(tokens) {
     else if (SEPARATOR.test(op)) commands.push({ argv: [], redirects: [] });
     else if (!/&(\d|-)/.test(op) && tokens[i + 1]?.word !== undefined) {
       i++;
-      if (op.includes(">")) current.redirects.push(tokens[i].word);
+      if (op.includes(">") || (includeInputRedirects && /^\d*<$/.test(op))) {
+        current.redirects.push(tokens[i].word);
+      }
     }
   }
   return commands;
+}
+
+export function shellPathOperands(command) {
+  if (typeof command !== "string") return [];
+  const tokens = lex(command);
+  if (!tokens) return [];
+  return simpleCommands(tokens, { includeInputRedirects: true }).flatMap(({ argv, redirects }) => {
+    const commandArgs = unwrap(argv)
+      .argv.slice(1)
+      .filter((word) => !word.startsWith("-"));
+    return [...commandArgs, ...redirects].filter(Boolean);
+  });
 }
 
 function unwrap(argv) {

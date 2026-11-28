@@ -1035,7 +1035,7 @@ async function decidePreToolUse(input, config, ctx = {}) {
 
   // --- Policy v2: the org's verdict for this exact call, from the raw input
   //     (sanitizeParams truncates long values, which a rule could miss). ---
-  const v2 = config.apiKey ? await decideV2(config, toolName, input.tool_input) : null;
+  const v2 = config.apiKey ? await decideV2(config, toolName, input.tool_input, sessionCwd) : null;
   ctx.v2 = v2;
   if (v2?.code === "backend_unreachable" || v2?.code === "signed_out")
     return denyPreTool(v2.code, v2.reason);
