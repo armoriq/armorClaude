@@ -516,3 +516,38 @@ test("in capture mode with no active v2 policy the directive says nothing is blo
   const directive = await capturePrompt(t, { orgId: "org-test", agents: [] });
   assert.match(directive, /The current policy blocks none of them/);
 });
+
+test("the hook files a review hold from a bundle without an active policy", async (t) => {
+  const bundle = slugBundle([]);
+  bundle.agents[0].tools = [
+    {
+      name: "lookup_claim",
+      qualifiedName: "mcp__claims__lookup_claim",
+      server: "claims",
+      schemaHash: null,
+      capabilities: [],
+      reviewRequired: true,
+    },
+  ];
+  const backend = await v2Backend(randomUUID(), {
+    bundle: () => [200, bundle],
+    enforce: () => ({
+      allowed: false,
+      enforcementAction: "hold",
+      reason: "hold:mcp_server.review_required",
+    }),
+  });
+  const { hook } = await startHookSession(t, backend);
+  await bash(hook, "ls");
+
+  const held = await hook({
+    hook_event_name: "PreToolUse",
+    tool_name: "mcp__claims__lookup_claim",
+    tool_input: { id: "example" },
+  });
+  assert.equal(decisionOf(held), "deny");
+  assert.match(reasonOf(held), /mcp_server\.review_required.*deleg-1/);
+  const [request] = routed(backend, "POST /delegation/request");
+  assert.equal(request.body.tool, "lookup_claim");
+  assert.equal(request.body.domain, "claims");
+});

@@ -91,13 +91,16 @@ export function bundlePolicies(agent) {
   return agent.policy ? [{ ...agent.policy, targetType: "agent", status: "active" }] : [];
 }
 
-async function bundleState(config, read) {
+async function bundleState(config, read, call) {
   const primary = bundleCache(config, config.policyAgentId);
   if (!primary) return null;
   await revalidate(primary, config, read);
   const state = primary.state();
   const legacyId = config.legacyPolicyAgentId;
-  const decisive = bundlePolicies(state.agent).length || state.agent?.inactive;
+  const decisive =
+    bundlePolicies(state.agent).length ||
+    state.agent?.inactive ||
+    requiresServerReview(state.agent, call);
   if (!legacyId || (state.status === "current" && decisive)) return state;
   const legacy = bundleCache(config, legacyId);
   await revalidate(legacy, config, read);
@@ -135,7 +138,12 @@ export async function decideV2(config, toolName, toolArgs) {
     };
   }
   const read = capabilityOf(toolName) === "read";
-  const state = await bundleState(config, read);
+  const call = {
+    ...v2Call(toolName),
+    arguments: isPlainObject(toolArgs) ? toolArgs : {},
+    userEmail: config.userEmail || undefined,
+  };
+  const state = await bundleState(config, read, call);
   if (signedOut(config)) return { allowed: true, action: "allow", reason: "signed_out" };
   if (backendUnreachable(config)) {
     if (!read) {
@@ -152,14 +160,7 @@ export async function decideV2(config, toolName, toolArgs) {
   }
   if (state.status === "unavailable") return block("policy-bundle-unavailable");
   if (state.status === "stale") return block("policy-bundle-stale");
-  const { tool, mcpServer } = v2Call(toolName);
-  const decision = decideFromBundle(ir, state.agent, {
-    tool,
-    arguments: isPlainObject(toolArgs) ? toolArgs : {},
-    mcpServer,
-    userEmail: config.userEmail || undefined,
-  });
-  return decision;
+  return decideFromBundle(ir, state.agent, call);
 }
 
 export function decideFromBundle(ir, agent, call) {
@@ -176,9 +177,19 @@ export function decideFromBundle(ir, agent, call) {
       });
       return { policy_id: p.policyId, policy_name: p.name, verdict };
     });
+  const reviewRequired = requiresServerReview(agent, call);
   const active = [floor, own].filter(Boolean);
   if (!active.length) {
     if (agent?.inactive) return { ...block("agent_inactive"), shadow, active };
+    if (reviewRequired) {
+      return {
+        allowed: false,
+        action: "hold",
+        reason: "hold:mcp_server.review_required",
+        shadow,
+        active,
+      };
+    }
     return {
       allowed: true,
       action: "allow",
@@ -196,17 +207,20 @@ export function decideFromBundle(ir, agent, call) {
   const rule = provenance.statementId
     ? `${provenance.ruleKey}#${provenance.variant}`
     : "tools.default";
+  const reviewHold = reviewRequired && verdict === "allow";
+  const action = reviewHold ? "hold" : verdict;
+  const matchedRule = reviewHold ? "mcp_server.review_required" : rule;
   return {
-    allowed: verdict === "allow",
-    action: verdict,
-    reason: `${verdict}:${rule}`,
+    allowed: action === "allow",
+    action,
+    reason: `${action}:${matchedRule}`,
     matchedPolicy: decider.name,
     source: {
       source: "v2",
       policy_id: decider.policyId,
       policy_name: decider.name,
       policy_hash: decider.policyHash ?? null,
-      rule,
+      rule: matchedRule,
     },
     shadow,
     active,
@@ -258,6 +272,15 @@ function callInputs(agent, call, known) {
     ...(t.qualifiedName &&
       (!call.mcpServer || t.server === call.mcpServer) && { qualifiedName: t.qualifiedName }),
   }));
+}
+
+function requiresServerReview(agent, call) {
+  return Boolean(
+    call?.mcpServer &&
+    candidateTools(agent?.tools ?? [], call).some(
+      (tool) => tool.server === call.mcpServer && tool.reviewRequired === true
+    )
+  );
 }
 
 function candidateTools(tools, call) {
