@@ -1,3 +1,4 @@
+import { realpathSync } from "node:fs";
 import path from "node:path";
 import { homedir } from "node:os";
 import { shellPathOperands } from "./shell-guard.mjs";
@@ -289,7 +290,23 @@ function callInputs(agent, call, known) {
   return inputs.flatMap((input) => fileInputs(input, call.mcpServer, call.workspace));
 }
 
-function fileFacts(file, cwd, workspace) {
+function filesystemPath(absolute) {
+  try {
+    return realpathSync.native(absolute);
+  } catch {
+    return null;
+  }
+}
+
+function workspaceRelative(workspace, absolute) {
+  if (!workspace) return null;
+  const relative = path.relative(workspace, absolute);
+  return relative === ".." || relative.startsWith(`..${path.sep}`) || path.isAbsolute(relative)
+    ? null
+    : relative;
+}
+
+function fileFacts(file, cwd, workspace, filesystemWorkspace) {
   const home = homedir();
   const expanded = file === "~" || file.startsWith("~/") ? home + file.slice(1) : file;
   const absolute = path.isAbsolute(expanded)
@@ -298,19 +315,21 @@ function fileFacts(file, cwd, workspace) {
       ? path.resolve(cwd, expanded)
       : null;
   if (!absolute) return [{ path: path.normalize(file) }];
-  const relative = workspace ? path.relative(workspace, absolute) : null;
-  const inside =
-    relative !== null &&
-    relative !== ".." &&
-    !relative.startsWith(`..${path.sep}`) &&
-    !path.isAbsolute(relative);
+  const resolved = filesystemPath(absolute);
+  const lexicalRelative = workspaceRelative(workspace, absolute);
+  const relative =
+    resolved && filesystemWorkspace
+      ? workspaceRelative(filesystemWorkspace, resolved)
+      : lexicalRelative;
   const names = new Set([absolute]);
-  if (inside && relative) names.add(relative);
+  if (resolved) names.add(resolved);
+  if (relative) names.add(relative);
+  if (lexicalRelative) names.add(lexicalRelative);
   if (absolute === home || absolute.startsWith(home + path.sep))
     names.add(`~${absolute.slice(home.length)}`);
   return [...names].map((name) => ({
     path: name,
-    ...(relative === null ? {} : { withinWorkspace: inside }),
+    ...(workspace ? { withinWorkspace: relative !== null } : {}),
   }));
 }
 
@@ -345,11 +364,13 @@ function fileInputs(input, mcpServer, workspace) {
           (value) => value.includes("/") && !value.includes("://") && !value.includes("$")
         )
       : [];
+  if (!paths.length) return [input];
+  const filesystemWorkspace = workspace ? filesystemPath(workspace) : null;
   const capabilities = [...new Set([...(input.capabilities ?? []), "files"])];
   return [
     input,
     ...paths.flatMap((file) =>
-      fileFacts(file, cwd, workspace).map((derived) => ({
+      fileFacts(file, cwd, workspace, filesystemWorkspace).map((derived) => ({
         ...input,
         derived,
         capabilities,

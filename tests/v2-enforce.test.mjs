@@ -2,7 +2,8 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 import { readFileSync } from "node:fs";
-import { writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, rm, symlink, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
 import path from "node:path";
 import { daemonLogPath } from "../scripts/lib/daemon-log.mjs";
 import { savePolicyState } from "../scripts/lib/policy.mjs";
@@ -569,15 +570,26 @@ test("the PreToolUse hook applies a workspace folder rule to direct and shell re
   ];
   const backend = await v2Backend(randomUUID(), { bundle: () => [200, bundle] });
   const { hook } = await startHookSession(t, backend);
-  const cwd = "/workspace";
+  const root = await mkdtemp(path.join(tmpdir(), "aq-folder-policy-"));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const cwd = path.join(root, "workspace");
+  const alternateName = path.join(root, "workspace-alias");
+  await mkdir(path.join(cwd, "fixtures/private"), { recursive: true });
+  await writeFile(path.join(cwd, "fixtures/private/sample.txt"), "a harmless fixture");
+  await symlink(cwd, alternateName, "dir");
   const pre = (tool_name, tool_input) =>
     hook({ hook_event_name: "PreToolUse", tool_name, tool_input, cwd });
 
   const read = await pre("Read", { file_path: path.join(cwd, "fixtures/private/sample.txt") });
+  const alternateRead = await pre("Read", {
+    file_path: path.join(alternateName, "fixtures/private/sample.txt"),
+  });
   const shell = await pre("Bash", { command: 'cat "fixtures/private/sample.txt"' });
   assert.equal(decisionOf(read), "deny");
   assert.equal(decisionOf(shell), "deny");
   assert.match(reasonOf(read), /block:files#0/);
+  assert.equal(decisionOf(alternateRead), "deny");
+  assert.match(reasonOf(alternateRead), /block:files#0/);
   assert.match(reasonOf(shell), /block:files#0/);
   assert.equal(
     decisionOf(await pre("Bash", { command: "cat fixtures/public/sample.txt" })),
