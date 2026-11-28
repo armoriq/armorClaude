@@ -85,3 +85,23 @@ test("a call on a server with no inventory row is allowed when no other server's
   );
   assert.equal(decide(rules, "mcp__echo__shout"), "allow");
 });
+
+test("a review hold is scoped to its server and cannot downgrade a policy block", () => {
+  const tool = {
+    name: "shout",
+    qualifiedName: "mcp__echo__shout",
+    server: "echo",
+    reviewRequired: true,
+    schemaHash: null,
+    capabilities: [],
+  };
+  assert.equal(decide(agent([], [tool]), "mcp__echo__shout"), "hold");
+  assert.equal(decide({ tools: [tool] }, "mcp__echo__shout"), "hold");
+  assert.equal(decide(agent([], [tool]), "mcp__other__shout"), "allow");
+  assert.equal(
+    decide(agent([], [{ ...tool, reviewRequired: false }]), "mcp__echo__shout"),
+    "allow"
+  );
+  const policy = agent([statement("block", { tool: "mcp__echo__shout" }, "block")], [tool]);
+  assert.equal(decide(policy, "mcp__echo__shout"), "block");
+});

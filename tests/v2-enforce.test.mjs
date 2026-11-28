@@ -2,7 +2,8 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 import { readFileSync } from "node:fs";
-import { writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, rm, symlink, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
 import path from "node:path";
 import { daemonLogPath } from "../scripts/lib/daemon-log.mjs";
 import { savePolicyState } from "../scripts/lib/policy.mjs";
@@ -188,6 +189,7 @@ test("in Monitor a v2 hold runs the call and files no approval request, even wit
     enforce: () => ({ allowed: false, enforcementAction: "hold", reason: "hold:Write#0" }),
   });
   const { hook, dataDir, sessionId } = await startHookSession(t, backend, { ARMORIQ_ORG_MODE: "" });
+  await writeFile(path.join(dataDir, "org-mode.json"), JSON.stringify({ mode: "shadow" }));
   const token = { planId, jwtToken: "jwt-test", rawToken: { plan_id: planId } };
   await writeFile(
     path.join(dataDir, "runtime.json"),
@@ -306,7 +308,8 @@ test("in Monitor a workspace-floor block runs the call and its row records the w
     entry("agent-1", "args-and-holds", POLICY_DOCUMENT, "agent"),
   ]);
   const backend = await v2Backend(randomUUID(), { bundle: () => [200, bundle] });
-  const { hook } = await startHookSession(t, backend, { ARMORIQ_ORG_MODE: "" });
+  const { hook, dataDir } = await startHookSession(t, backend, { ARMORIQ_ORG_MODE: "" });
+  await writeFile(path.join(dataDir, "org-mode.json"), JSON.stringify({ mode: "shadow" }));
   const call = {
     tool_name: "Bash",
     tool_use_id: "toolu-curl",
@@ -515,4 +518,81 @@ test("in enforcement mode the directive keeps the mandatory wording", async (t) 
 test("in capture mode with no active v2 policy the directive says nothing is blocked", async (t) => {
   const directive = await capturePrompt(t, { orgId: "org-test", agents: [] });
   assert.match(directive, /The current policy blocks none of them/);
+});
+
+test("the hook files a review hold from a bundle without an active policy", async (t) => {
+  const bundle = slugBundle([]);
+  bundle.agents[0].tools = [
+    {
+      name: "lookup_claim",
+      qualifiedName: "mcp__claims__lookup_claim",
+      server: "claims",
+      schemaHash: null,
+      capabilities: [],
+      reviewRequired: true,
+    },
+  ];
+  const backend = await v2Backend(randomUUID(), {
+    bundle: () => [200, bundle],
+    enforce: () => ({
+      allowed: false,
+      enforcementAction: "hold",
+      reason: "hold:mcp_server.review_required",
+    }),
+  });
+  const { hook } = await startHookSession(t, backend);
+  await bash(hook, "ls");
+
+  const held = await hook({
+    hook_event_name: "PreToolUse",
+    tool_name: "mcp__claims__lookup_claim",
+    tool_input: { id: "example" },
+  });
+  assert.equal(decisionOf(held), "deny");
+  assert.match(reasonOf(held), /mcp_server\.review_required.*deleg-1/);
+  const [request] = routed(backend, "POST /delegation/request");
+  assert.equal(request.body.tool, "lookup_claim");
+  assert.equal(request.body.domain, "claims");
+});
+
+test("the PreToolUse hook applies a workspace folder rule to direct and shell reads", async (t) => {
+  const bundle = structuredClone(BUNDLE);
+  bundle.agents[0].policy.document.statements = [
+    {
+      id: "folder-policy",
+      subject: null,
+      match: { capability: "files" },
+      effect: "block",
+      conditions: [{ field: "path", op: "glob", value: "fixtures/private/**" }],
+      expiresAt: "never",
+      provenance: { ruleKey: "files", variant: 0, source: "yaml", layer: "agent" },
+    },
+  ];
+  const backend = await v2Backend(randomUUID(), { bundle: () => [200, bundle] });
+  const { hook } = await startHookSession(t, backend);
+  const root = await mkdtemp(path.join(tmpdir(), "aq-folder-policy-"));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const cwd = path.join(root, "workspace");
+  const alternateName = path.join(root, "workspace-alias");
+  await mkdir(path.join(cwd, "fixtures/private"), { recursive: true });
+  await writeFile(path.join(cwd, "fixtures/private/sample.txt"), "a harmless fixture");
+  await symlink(cwd, alternateName, "dir");
+  const pre = (tool_name, tool_input) =>
+    hook({ hook_event_name: "PreToolUse", tool_name, tool_input, cwd });
+
+  const read = await pre("Read", { file_path: path.join(cwd, "fixtures/private/sample.txt") });
+  const alternateRead = await pre("Read", {
+    file_path: path.join(alternateName, "fixtures/private/sample.txt"),
+  });
+  const shell = await pre("Bash", { command: 'cat "fixtures/private/sample.txt"' });
+  assert.equal(decisionOf(read), "deny");
+  assert.equal(decisionOf(shell), "deny");
+  assert.match(reasonOf(read), /block:files#0/);
+  assert.equal(decisionOf(alternateRead), "deny");
+  assert.match(reasonOf(alternateRead), /block:files#0/);
+  assert.match(reasonOf(shell), /block:files#0/);
+  assert.equal(
+    decisionOf(await pre("Bash", { command: "cat fixtures/public/sample.txt" })),
+    "allow"
+  );
 });
