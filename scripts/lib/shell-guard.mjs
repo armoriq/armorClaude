@@ -181,7 +181,9 @@ function patternHits(expanded, base, resolvedProtected, wholeTree) {
     );
   }
   const pattern = path.join(dir, expanded.slice(slash + 1));
-  return resolvedProtected.some((p) => (wholeTree ? lineage(p) : [p]).some((c) => path.matchesGlob(c, pattern)));
+  return resolvedProtected.some((p) =>
+    (wholeTree ? lineage(p) : [p]).some((c) => path.matchesGlob(c, pattern))
+  );
 }
 
 function changeDir([, ...args], base) {
