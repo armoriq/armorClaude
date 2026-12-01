@@ -1,4 +1,5 @@
 import { createHash } from "node:crypto";
+import { shellPathOperands } from "./shell-guard.mjs";
 import { isPlainObject, normalizeToolName } from "./common.mjs";
 
 export const POLICY_IR_VERSION = "armor.policy.v1";
@@ -546,8 +547,19 @@ function conditionMatches(condition, toolName, toolParams) {
 
 function statementMatches(statement, toolName, toolParams) {
   if (!selectorMatches(statement.action, toolName)) return false;
-  return statement.conditions.every((condition) =>
-    conditionMatches(condition, toolName, toolParams)
+  const meetsConditions = (params) =>
+    statement.conditions.every((condition) => conditionMatches(condition, toolName, params));
+  if (
+    normalizeToolName(toolName) !== "bash" ||
+    toolParams.file_path ||
+    toolParams.path ||
+    !statement.conditions.some((condition) => condition.field === "file.path")
+  ) {
+    return meetsConditions(toolParams);
+  }
+  if (statement.effect === "permit") return false;
+  return shellPathOperands(toolParams.command || "").some((file_path) =>
+    meetsConditions({ ...toolParams, file_path })
   );
 }
 

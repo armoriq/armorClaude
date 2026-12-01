@@ -1,9 +1,13 @@
-import { buildAuthHeaders, isPlainObject, sha256Hex } from "./common.mjs";
+import { realpathSync } from "node:fs";
+import path from "node:path";
+import { homedir } from "node:os";
+import { shellPathOperands } from "./shell-guard.mjs";
+import { buildAuthHeaders, isPlainObject, normalizeToolName, sha256Hex } from "./common.mjs";
 import { enforceCall } from "./backend-client.mjs";
 import { getSdkClient } from "./intent.mjs";
 import { sdkModule } from "./sdk.mjs";
 import { parseToolIdentity } from "./tool-registry.mjs";
-import { statusCommand } from "./config.mjs";
+import { loginCommand, statusCommand } from "./config.mjs";
 import {
   BACKEND_TIMEOUT_MS,
   UNREACHABLE_FOR_MS,
@@ -91,13 +95,16 @@ export function bundlePolicies(agent) {
   return agent.policy ? [{ ...agent.policy, targetType: "agent", status: "active" }] : [];
 }
 
-async function bundleState(config, read) {
+async function bundleState(config, read, call) {
   const primary = bundleCache(config, config.policyAgentId);
   if (!primary) return null;
   await revalidate(primary, config, read);
   const state = primary.state();
   const legacyId = config.legacyPolicyAgentId;
-  const decisive = bundlePolicies(state.agent).length || state.agent?.inactive;
+  const decisive =
+    bundlePolicies(state.agent).length ||
+    state.agent?.inactive ||
+    requiresServerReview(state.agent, call);
   if (!legacyId || (state.status === "current" && decisive)) return state;
   const legacy = bundleCache(config, legacyId);
   await revalidate(legacy, config, read);
@@ -124,7 +131,13 @@ export async function activeV2PolicyNames(config) {
   }
 }
 
-export async function decideV2(config, toolName, toolArgs) {
+export const signedOutReason = (config) =>
+  `ArmorClaude: ArmorIQ rejected the saved login, so tools that change files or run commands are blocked until you sign in again. Reads still work. Run: ${loginCommand(config.backendEndpoint)} --force`;
+
+export const orgModeUnknownReason = () =>
+  `ArmorClaude: ArmorIQ has not confirmed this org's enforcement mode, so tools that change files or run commands are blocked. Reads still work. Start a new session once ArmorIQ is reachable. If this keeps happening, run: ${statusCommand()}`;
+
+export async function decideV2(config, toolName, toolArgs, workspace) {
   const ir = await loadPolicyIr();
   const { PolicyBundleCache } = sdkModule("policy-bundle");
   if (typeof PolicyBundleCache !== "function" || typeof ir?.evaluate !== "function") {
@@ -135,8 +148,17 @@ export async function decideV2(config, toolName, toolArgs) {
     };
   }
   const read = capabilityOf(toolName) === "read";
-  const state = await bundleState(config, read);
-  if (signedOut(config)) return { allowed: true, action: "allow", reason: "signed_out" };
+  const call = {
+    ...v2Call(toolName),
+    arguments: isPlainObject(toolArgs) ? toolArgs : {},
+    userEmail: config.userEmail || undefined,
+    workspace,
+  };
+  const state = await bundleState(config, read, call);
+  if (signedOut(config)) {
+    if (read) return { allowed: true, action: "allow", reason: "signed_out" };
+    return { allowed: false, action: "block", code: "signed_out", reason: signedOutReason(config) };
+  }
   if (backendUnreachable(config)) {
     if (!read) {
       return {
@@ -152,14 +174,7 @@ export async function decideV2(config, toolName, toolArgs) {
   }
   if (state.status === "unavailable") return block("policy-bundle-unavailable");
   if (state.status === "stale") return block("policy-bundle-stale");
-  const { tool, mcpServer } = v2Call(toolName);
-  const decision = decideFromBundle(ir, state.agent, {
-    tool,
-    arguments: isPlainObject(toolArgs) ? toolArgs : {},
-    mcpServer,
-    userEmail: config.userEmail || undefined,
-  });
-  return decision;
+  return decideFromBundle(ir, state.agent, call);
 }
 
 export function decideFromBundle(ir, agent, call) {
@@ -176,9 +191,19 @@ export function decideFromBundle(ir, agent, call) {
       });
       return { policy_id: p.policyId, policy_name: p.name, verdict };
     });
+  const reviewRequired = requiresServerReview(agent, call);
   const active = [floor, own].filter(Boolean);
   if (!active.length) {
     if (agent?.inactive) return { ...block("agent_inactive"), shadow, active };
+    if (reviewRequired) {
+      return {
+        allowed: false,
+        action: "hold",
+        reason: "hold:mcp_server.review_required",
+        shadow,
+        active,
+      };
+    }
     return {
       allowed: true,
       action: "allow",
@@ -196,17 +221,20 @@ export function decideFromBundle(ir, agent, call) {
   const rule = provenance.statementId
     ? `${provenance.ruleKey}#${provenance.variant}`
     : "tools.default";
+  const reviewHold = reviewRequired && verdict === "allow";
+  const action = reviewHold ? "hold" : verdict;
+  const matchedRule = reviewHold ? "mcp_server.review_required" : rule;
   return {
-    allowed: verdict === "allow",
-    action: verdict,
-    reason: `${verdict}:${rule}`,
+    allowed: action === "allow",
+    action,
+    reason: `${action}:${matchedRule}`,
     matchedPolicy: decider.name,
     source: {
       source: "v2",
       policy_id: decider.policyId,
       policy_name: decider.name,
       policy_hash: decider.policyHash ?? null,
-      rule,
+      rule: matchedRule,
     },
     shadow,
     active,
@@ -218,14 +246,24 @@ function bound(floor, own) {
 }
 
 function evaluateCall(ir, agent, call, documents) {
-  return callInputs(agent, call)
-    .map((input) => ir.evaluate(input, documents))
-    .reduce((best, next) =>
+  const strictest = (evaluations) =>
+    evaluations.reduce((best, next) =>
       ir.VERDICT_RANK[next.verdict] > ir.VERDICT_RANK[best.verdict] ? next : best
     );
+  const decide = (rows) =>
+    strictest(callInputs(agent, call, rows).map((input) => ir.evaluate(input, documents)));
+  const tools = agent?.tools ?? [];
+  const known = candidateTools(tools, call);
+  const evaluation = decide(known);
+  if (!call.mcpServer || known.some((t) => t.server === call.mcpServer)) return evaluation;
+  const elsewhere = candidateTools(tools, { tool: call.tool }).filter((t) => t.server);
+  if (!elsewhere.length || evaluation.verdict !== "allow") return evaluation;
+  const other = decide(elsewhere);
+  if (other.verdict === "allow") return evaluation;
+  return { ...other, verdict: "hold", approval: other.verdict === "hold" ? other.approval : null };
 }
 
-function callInputs(agent, call) {
+function callInputs(agent, call, known) {
   const base = {
     tool: call.tool,
     arguments: call.arguments,
@@ -239,12 +277,113 @@ function callInputs(agent, call) {
     );
     base.member = { email: call.userEmail, ...(known && { membershipId: known.membershipId }) };
   }
-  const tools = agent?.tools ?? [];
+  if (call.mcpServer) base.qualifiedName = `mcp__${call.mcpServer}__${call.tool}`;
+  const inputs = known.length
+    ? known.map((t) => ({
+        ...base,
+        schemaHash: t.schemaHash,
+        capabilities: t.capabilities,
+        ...(t.qualifiedName &&
+          (!call.mcpServer || t.server === call.mcpServer) && { qualifiedName: t.qualifiedName }),
+      }))
+    : [base];
+  return inputs.flatMap((input) => fileInputs(input, call.mcpServer, call.workspace));
+}
+
+function filesystemPath(absolute) {
+  try {
+    return realpathSync.native(absolute);
+  } catch {
+    return null;
+  }
+}
+
+function workspaceRelative(workspace, absolute) {
+  if (!workspace) return null;
+  const relative = path.relative(workspace, absolute);
+  return relative === ".." || relative.startsWith(`..${path.sep}`) || path.isAbsolute(relative)
+    ? null
+    : relative;
+}
+
+function fileFacts(file, cwd, workspace, filesystemWorkspace) {
+  const home = homedir();
+  const expanded = file === "~" || file.startsWith("~/") ? home + file.slice(1) : file;
+  const absolute = path.isAbsolute(expanded)
+    ? path.normalize(expanded)
+    : cwd
+      ? path.resolve(cwd, expanded)
+      : null;
+  if (!absolute) return [{ path: path.normalize(file) }];
+  const resolved = filesystemPath(absolute);
+  const lexicalRelative = workspaceRelative(workspace, absolute);
+  const relative =
+    resolved && filesystemWorkspace
+      ? workspaceRelative(filesystemWorkspace, resolved)
+      : lexicalRelative;
+  const names = new Set([absolute]);
+  if (resolved) names.add(resolved);
+  if (relative) names.add(relative);
+  if (lexicalRelative) names.add(lexicalRelative);
+  if (absolute === home || absolute.startsWith(home + path.sep))
+    names.add(`~${absolute.slice(home.length)}`);
+  return [...names].map((name) => ({
+    path: name,
+    ...(workspace ? { withinWorkspace: relative !== null } : {}),
+  }));
+}
+
+function requiresServerReview(agent, call) {
+  return Boolean(
+    call?.mcpServer &&
+    candidateTools(agent?.tools ?? [], call).some(
+      (tool) => tool.server === call.mcpServer && tool.reviewRequired === true
+    )
+  );
+}
+
+function fileInputs(input, mcpServer, workspace) {
+  if (mcpServer) return [input];
+  const args = input.arguments;
+  const direct = [args.file_path, args.filePath, args.path, args.notebook_path].find(
+    (value) => typeof value === "string" && value.length > 0
+  );
+  const shell = normalizeToolName(input.tool) === "bash";
+  const cwd =
+    shell && typeof args.workdir === "string"
+      ? workspace
+        ? path.resolve(workspace, args.workdir)
+        : path.isAbsolute(args.workdir)
+          ? args.workdir
+          : undefined
+      : workspace;
+  const paths = direct
+    ? [direct]
+    : shell
+      ? shellPathOperands(args.command).filter(
+          (value) => value.includes("/") && !value.includes("://") && !value.includes("$")
+        )
+      : [];
+  if (!paths.length) return [input];
+  const filesystemWorkspace = workspace ? filesystemPath(workspace) : null;
+  const capabilities = [...new Set([...(input.capabilities ?? []), "files"])];
+  return [
+    input,
+    ...paths.flatMap((file) =>
+      fileFacts(file, cwd, workspace, filesystemWorkspace).map((derived) => ({
+        ...input,
+        derived,
+        capabilities,
+      }))
+    ),
+  ];
+}
+
+function candidateTools(tools, call) {
   const named = tools.filter((t) => t.name === call.tool || t.qualifiedName === call.tool);
-  const owned = call.mcpServer ? named.filter((t) => t.server === call.mcpServer) : [];
-  const known = owned.length ? owned : named;
-  if (!known.length) return [base];
-  return known.map((t) => ({ ...base, schemaHash: t.schemaHash, capabilities: t.capabilities }));
+  if (!call.mcpServer) return named;
+  const owned = named.filter((t) => t.server === call.mcpServer);
+  return owned.length ? owned : named.filter((t) => !t.server);
 }
 
 function block(reason) {
@@ -274,9 +413,10 @@ export async function resolveV2Hold(
   }
   const { tool, mcpServer } = v2Call(toolName);
   const args = isPlainObject(toolArgs) ? toolArgs : {};
+  const domain = mcpServer ?? config.mcpName;
   const res = await enforceCall(config, {
     tool,
-    mcp: mcpServer ?? config.mcpName,
+    mcp: domain,
     arguments: args,
     intent_token: intentToken,
     agent_id: config.agentId,
@@ -289,7 +429,11 @@ export async function resolveV2Hold(
       reason: `ArmorIQ enforce failed for ${toolName} (HTTP ${res.status})`,
     };
   }
-  if (verdict.allowed === true) return { action: "allow", reason: verdict.reason || "allowed" };
+  if (verdict.allowed === true) {
+    if (verdict.reason === "approved_delegation")
+      forgetDelegation(session, intentToken, domain, tool, args);
+    return { action: "allow", reason: verdict.reason || "allowed" };
+  }
   if (verdict.enforcementAction !== "hold") {
     return { action: "block", reason: verdict.message || verdict.reason || "blocked" };
   }
@@ -297,7 +441,7 @@ export async function resolveV2Hold(
     session,
     intentToken,
     tool,
-    domain: mcpServer ?? config.mcpName,
+    domain,
     args,
     reason: verdict.reason,
   });
@@ -311,8 +455,19 @@ export async function resolveV2Hold(
   };
 }
 
+function callShape(intentToken, domain, tool, args) {
+  return sha256Hex(JSON.stringify([intentToken.plan_id, domain, tool, args]));
+}
+
+function forgetDelegation(session, intentToken, domain, tool, args) {
+  if (!isPlainObject(session.v2Delegations)) return;
+  const rest = { ...session.v2Delegations };
+  delete rest[callShape(intentToken, domain, tool, args)];
+  session.v2Delegations = rest;
+}
+
 async function fileDelegation(config, { session, intentToken, tool, domain, args, reason }) {
-  const shape = sha256Hex(JSON.stringify([intentToken.plan_id, domain, tool, args]));
+  const shape = callShape(intentToken, domain, tool, args);
   const filed = isPlainObject(session.v2Delegations) ? session.v2Delegations : {};
   if (filed[shape]) return { delegationId: filed[shape] };
   if (!config.userEmail) return { error: "the signed-in profile has no email" };
