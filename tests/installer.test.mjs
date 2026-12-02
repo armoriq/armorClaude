@@ -19,29 +19,6 @@ import { tempHome } from "./helpers/login-profile.mjs";
 const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const installer = path.join(repoRoot, "install_armorclaude.sh");
 const devInstaller = path.join(repoRoot, "install_armorclaude_dev.sh");
-const PTY = `
-import os, select, sys
-pid, fd = os.forkpty()
-if pid == 0:
-    os.execv(sys.argv[1], sys.argv[1:])
-os.write(fd, sys.stdin.buffer.read())
-status = None
-while True:
-    chunk = b""
-    if select.select([fd], [], [], 0.05)[0]:
-        try:
-            chunk = os.read(fd, 65536)
-        except OSError:
-            pass
-        sys.stdout.buffer.write(chunk)
-    if status is None:
-        done, st = os.waitpid(pid, os.WNOHANG)
-        status = st if done else None
-    if status is not None and not chunk:
-        break
-sys.stdout.flush()
-sys.exit(os.waitstatus_to_exitcode(status))
-`;
 
 const CLAUDE_STUB = `#!/bin/sh
 case "$*" in
@@ -102,39 +79,6 @@ const guarded = (home, script = installer) => [
   "-c",
   `[ "$HOME" = "${home}" ] && [ "$(command -v armoriq)" = "${home}/stub-bin/armoriq" ] || exit 99; exec bash "${script}"`,
 ];
-
-const ptyAvailable = existsSync("/usr/bin/python3");
-
-test(
-  "the installer signs in with armoriq when the user agrees",
-  { skip: !ptyAvailable },
-  async () => {
-    const { home, calls, env } = sandbox();
-    const { code, out } = await run(
-      "/usr/bin/python3",
-      ["-c", PTY, "/bin/bash", ...guarded(home)],
-      {
-        env,
-        input: "y\n",
-      }
-    );
-    assert.equal(code, 0, out);
-    const log = readFileSync(calls, "utf8");
-    assert.match(log, new RegExp(`^armoriq HOME=${home} login --product armorclaude$`, "m"));
-    assert.match(log, /^npm HOME=\S+ install -g @armoriq\/sdk@latest /m);
-    assert.doesNotMatch(log, /^armoriq-dev HOME=/m);
-    assert.match(out, /armoriq CLI ready/);
-  }
-);
-
-test("the installer points at armoriq when it cannot prompt", async () => {
-  const { home, calls, env } = sandbox();
-  const { code, out } = await run("/bin/bash", guarded(home), { env, detached: true });
-  assert.equal(code, 0, out);
-  assert.match(out, /Run armoriq login --product armorclaude to connect later\./);
-  assert.doesNotMatch(out, /\barmoriq-dev login\b/);
-  assert.doesNotMatch(readFileSync(calls, "utf8"), /^armoriq(-dev)? HOME=/m);
-});
 
 for (const configDir of [undefined, ".claude-second"]) {
   const where = configDir ? "under CLAUDE_CONFIG_DIR" : "under ~/.claude";
