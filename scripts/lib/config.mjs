@@ -215,7 +215,7 @@ export function loadConfig(env = process.env) {
     apiKey: effectiveApiKey,
     orgId,
     auditEnabled: Boolean(effectiveApiKey),
-    runReportingEnabled: parseBoolean(env.ARMORIQ_RUN_REPORTING_ENABLED, false),
+    runReportingEnabled: env.ARMORIQ_RUN_REPORTING_ENABLED === "true",
     defaultTemplate,
 
     ...loginEnforcement(
