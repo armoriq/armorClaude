@@ -22,6 +22,16 @@
       "type": "boolean",
       "title": "Disable token usage sync",
       "description": "Applies only while observability is enabled. The usage sync uploads token counts from every local Claude Code session in ~/.claude/projects to your ArmorIQ dashboard. Set to true to turn it off. Turning off observability turns it off too."
+    },
+    "disable_signin_reminder": {
+      "type": "boolean",
+      "title": "Disable the daily sign in reminder",
+      "description": "Set to true to hide the daily reminder to sign in to ArmorIQ. You can also set ARMORIQ_SIGNIN_REMINDER_DISABLED=1."
+    },
+    "disable_usage_ping": {
+      "type": "boolean",
+      "title": "Disable the anonymous daily usage ping",
+      "description": "Set to true to turn off the anonymous daily usage ping (a random install id, plugin and host versions, OS, signed in status, and daily counts of plans and blocks). You can also set ARMORIQ_USAGE_PING_DISABLED=1 or DO_NOT_TRACK=1."
     }
   }
 }

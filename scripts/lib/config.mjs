@@ -1,6 +1,6 @@
 import { createRequire } from "node:module";
 import { homedir } from "node:os";
-import { existsSync } from "node:fs";
+import { existsSync, readFileSync } from "node:fs";
 import path from "node:path";
 import { claudeConfigDir } from "./claude-paths.mjs";
 import { parseBoolean } from "./common.mjs";
@@ -12,6 +12,7 @@ import {
   orgMonitorNoticesFor,
 } from "./org-mode.mjs";
 import { sdkModule } from "./sdk.mjs";
+import { pingEnabled, reminderEnabled } from "./reach.mjs";
 
 const PRODUCT = "armorclaude";
 const DEV_PLUGIN_DATA = `${PRODUCT}-dev-armoriq`;
@@ -172,6 +173,14 @@ export function loadConfig(env = process.env) {
     pluginOpt(env, "DISABLE_USAGE_SYNC", "ARMORIQ_USAGE_SYNC_DISABLED"),
     false
   );
+  const usagePingDisabled = parseBoolean(pluginOpt(env, "DISABLE_USAGE_PING"), false);
+  // A credential file that cannot be parsed hides the sign in reminder, which would be wrong.
+  let credentialReadFailed = false;
+  try {
+    JSON.parse(readFileSync(path.join(homedir(), ".armoriq", "credentials.json"), "utf-8"));
+  } catch (error) {
+    credentialReadFailed = error.code !== "ENOENT";
+  }
 
   // A key outside the SDK format (ak_test_/ak_live_/ak_claw_) makes
   // new ArmorIQClient throw, crashing the policy MCP server, and enforcing without
@@ -202,6 +211,15 @@ export function loadConfig(env = process.env) {
     observabilityEndpoint: backendEndpoint,
     observabilityProduct: "armorclaude",
     usageSyncEnabled: !observabilityDisabled && !usageSyncDisabled && Boolean(effectiveApiKey),
+    signInReminderEnabled:
+      !credentialReadFailed &&
+      reminderEnabled({
+        env,
+        home: homedir(),
+        pluginDisabled: parseBoolean(pluginOpt(env, "DISABLE_SIGNIN_REMINDER"), false),
+      }),
+    usagePingDisabled,
+    usagePingEnabled: pingEnabled({ env, home: homedir(), pluginDisabled: usagePingDisabled }),
 
     // The login profile's key (see effectiveApiKey above: a bad-format key is
     // dropped, and local mock substitutes an SDK-accepted placeholder).

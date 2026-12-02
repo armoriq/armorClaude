@@ -1,3 +1,5 @@
+process.env.DO_NOT_TRACK ??= "1";
+
 import net from "node:net";
 
 const INSTALLED = Symbol.for("armorclaude.tests.no-network");
