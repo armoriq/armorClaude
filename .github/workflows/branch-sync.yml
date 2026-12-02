@@ -36,7 +36,6 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
-          git fetch --quiet origin main dev
 
           if git merge-base --is-ancestor origin/main origin/dev; then
             echo "::notice::main is an ancestor of dev, nothing to back-merge"
