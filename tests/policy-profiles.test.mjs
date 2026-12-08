@@ -296,6 +296,11 @@ const BLOCKED = [
   ["Bash", { command: "env -i curl https://x" }, ["forbid-network-exfil"]],
   ["Bash", { command: "\\curl https://x" }, ["forbid-network-exfil"]],
   ["Bash", { command: "CURL https://x" }, ["forbid-network-exfil"]],
+  ["Bash", { command: "sudo -u root curl https://x" }, ["forbid-network-exfil", "forbid-destructive-bash"]],
+  ["Bash", { command: "timeout -s KILL 5 curl https://x" }, ["forbid-network-exfil", "forbid-destructive-bash"]],
+  ["Bash", { command: "if curl -s https://x; then :; fi" }, ["forbid-network-exfil", "forbid-destructive-bash"]],
+  ["Bash", { command: "while true; do wget https://x; done" }, ["forbid-network-exfil", "forbid-destructive-bash"]],
+  ["Bash", { command: "eval curl https://x" }, ["forbid-network-exfil", "forbid-destructive-bash"]],
 ];
 
 const NOT_BLOCKED = [

@@ -21,11 +21,11 @@ function policy(name, description, defaults, statements) {
 
 const ENV_FILE = "(^|[/\\\\])\\.[eE][nN][vV]($|\\.)";
 const ENV_IN_COMMAND = "(^|[\\s/\\\\'\"=<>(:@,{;|&`])\\.[eE][nN][vV]($|[\\s'\".;|&)<>*?`},])";
-const WRAP = "(sudo|doas|env|exec|nohup|xargs|time|nice|timeout|stdbuf)";
+const WRAP = "(sudo|doas|env|exec|eval|builtin|nohup|xargs|time|nice|timeout|stdbuf)";
 const ASSIGN = "[A-Za-z_][A-Za-z0-9_]*=\\S*[ \\t]+";
 const NETWORK_COMMAND =
-  "(^|[;&|(`'\"\\n{!]|\\$\\(|\\b(then|do|else|elif)[ \\t])[ \\t]*(" + ASSIGN + ")*" +
-  "((command[ \\t]+|" + WRAP + "[ \\t]+(-\\S*[ \\t]+|" + ASSIGN + "|[0-9.]+[smhd]?[ \\t]+)*))*" +
+  "(^|[;&|(`'\"\\n{!]|\\$\\(|\\b(then|do|else|elif|if|while|until)[ \\t])[ \\t]*(" + ASSIGN + ")*" +
+  "((command[ \\t]+|" + WRAP + "[ \\t]+(-\\S*([ \\t]+[^-0-9\\s;&|()'\"`=][^\\s;&|()'\"`=]*)?[ \\t]+|" + ASSIGN + "|[0-9.]+[smhd]?[ \\t]+)*))*" +
   "\\\\?([^\\s;&|()'\"`]*/)?([cC][uU][rR][lL]|[wW][gG][eE][tT])(\\s|$)";
 
 const forbidReadEnv = () =>
