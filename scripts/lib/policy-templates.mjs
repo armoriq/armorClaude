@@ -19,9 +19,14 @@ function policy(name, description, defaults, statements) {
   };
 }
 
-const ENV_FILE = "(^|/)\\.[eE][nN][vV]($|[./])";
+const ENV_FILE = "(^|[/\\\\])\\.[eE][nN][vV]($|\\.)";
+const ENV_IN_COMMAND = "(^|[\\s/\\\\'\"=<>(:@,{;|&`])\\.[eE][nN][vV]($|[\\s'\".;|&)<>*?`},])";
+const WRAP = "(sudo|doas|env|exec|nohup|xargs|time|nice|timeout|stdbuf)";
+const ASSIGN = "[A-Za-z_][A-Za-z0-9_]*=\\S*[ \\t]+";
 const NETWORK_COMMAND =
-  "(^|[;&|(`'\"]|\\$\\()\\s*((sudo|env|command|exec|nohup|xargs|time|nice)\\s+)*(\\S*/)?(curl|wget)(\\s|$)";
+  "(^|[;&|(`'\"\\n{!]|\\$\\(|\\b(then|do|else|elif)[ \\t])[ \\t]*(" + ASSIGN + ")*" +
+  "((command[ \\t]+|" + WRAP + "[ \\t]+(-\\S*[ \\t]+|" + ASSIGN + "|[0-9.]+[smhd]?[ \\t]+)*))*" +
+  "\\\\?([^\\s;&|()'\"`]*/)?([cC][uU][rR][lL]|[wW][gG][eE][tT])(\\s|$)";
 
 const forbidReadEnv = () =>
   statement("forbid-read-env", "forbid", { type: "tool", in: ["Read", "Grep"] }, [
@@ -30,6 +35,10 @@ const forbidReadEnv = () =>
 const forbidBashEnv = () =>
   statement("forbid-bash-env", "forbid", { type: "tool", eq: "Bash" }, [
     { field: "file.path", op: "matches", value: ENV_FILE },
+  ]);
+const forbidBashEnvText = () =>
+  statement("forbid-bash-env-text", "forbid", { type: "tool", eq: "Bash" }, [
+    { field: "bash.raw", op: "matches", value: ENV_IN_COMMAND },
   ]);
 const forbidNetworkExfil = () =>
   statement("forbid-network-exfil", "forbid", { type: "tool", eq: "Bash" }, [
@@ -99,6 +108,7 @@ export const POLICY_TEMPLATES = {
         ]),
         forbidReadEnv(),
         forbidBashEnv(),
+        forbidBashEnvText(),
         forbidNetworkExfil(),
         statement("hold-deploy", "require_approval", { type: "tool", eq: "Bash" }, [
           { field: "bash.raw", op: "matches", value: "deploy" },
@@ -132,6 +142,7 @@ export const POLICY_TEMPLATES = {
       [
         forbidReadEnv(),
         forbidBashEnv(),
+        forbidBashEnvText(),
         forbidNetworkExfil(),
         statement(
           "hold-write-github",
@@ -178,6 +189,7 @@ export const POLICY_TEMPLATES = {
         ]),
         forbidReadEnv(),
         forbidBashEnv(),
+        forbidBashEnvText(),
         forbidNetworkExfil(),
         statement("allow-read-tools", "permit", {
           type: "tool",
@@ -223,6 +235,7 @@ export const POLICY_TEMPLATES = {
         }),
         forbidReadEnv(),
         forbidBashEnv(),
+        forbidBashEnvText(),
         forbidNetworkExfil(),
       ]
     ),
