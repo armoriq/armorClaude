@@ -80,6 +80,15 @@ export const POLICY_TEMPLATES = {
         statement("forbid-force-push", "forbid", { type: "tool", eq: "Bash" }, [
           { field: "bash.raw", op: "matches", value: "git push.*--force" },
         ]),
+        statement("forbid-read-env", "forbid", { type: "tool", eq: "Read" }, [
+          { field: "file.path", op: "matches", value: "\\.env" },
+        ]),
+        statement("forbid-bash-env", "forbid", { type: "tool", eq: "Bash" }, [
+          { field: "bash.raw", op: "matches", value: "\\.env" },
+        ]),
+        statement("forbid-network-exfil", "forbid", { type: "tool", eq: "Bash" }, [
+          { field: "bash.program", op: "in", value: ["curl", "wget"] },
+        ]),
         statement("hold-deploy", "require_approval", { type: "tool", eq: "Bash" }, [
           { field: "bash.raw", op: "matches", value: "deploy" },
         ]),
@@ -112,6 +121,12 @@ export const POLICY_TEMPLATES = {
       [
         statement("forbid-read-env", "forbid", { type: "tool", eq: "Read" }, [
           { field: "file.path", op: "matches", value: "\\.env" },
+        ]),
+        statement("forbid-bash-env", "forbid", { type: "tool", eq: "Bash" }, [
+          { field: "bash.raw", op: "matches", value: "\\.env" },
+        ]),
+        statement("forbid-network-exfil", "forbid", { type: "tool", eq: "Bash" }, [
+          { field: "bash.program", op: "in", value: ["curl", "wget"] },
         ]),
         statement(
           "hold-write-github",
@@ -159,6 +174,12 @@ export const POLICY_TEMPLATES = {
         statement("forbid-read-env", "forbid", { type: "tool", eq: "Read" }, [
           { field: "file.path", op: "matches", value: "\\.env" },
         ]),
+        statement("forbid-bash-env", "forbid", { type: "tool", eq: "Bash" }, [
+          { field: "bash.raw", op: "matches", value: "\\.env" },
+        ]),
+        statement("forbid-network-exfil", "forbid", { type: "tool", eq: "Bash" }, [
+          { field: "bash.program", op: "in", value: ["curl", "wget"] },
+        ]),
         statement("allow-read-tools", "permit", {
           type: "tool",
           in: ["Read", "Grep", "Glob", "WebSearch"],
@@ -203,6 +224,12 @@ export const POLICY_TEMPLATES = {
         }),
         statement("forbid-read-env", "forbid", { type: "tool", eq: "Read" }, [
           { field: "file.path", op: "matches", value: "\\.env" },
+        ]),
+        statement("forbid-bash-env", "forbid", { type: "tool", eq: "Bash" }, [
+          { field: "bash.raw", op: "matches", value: "\\.env" },
+        ]),
+        statement("forbid-network-exfil", "forbid", { type: "tool", eq: "Bash" }, [
+          { field: "bash.program", op: "in", value: ["curl", "wget"] },
         ]),
       ]
     ),

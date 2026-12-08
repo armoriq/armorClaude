@@ -13,6 +13,7 @@ import {
 import { POLICY_TEMPLATES } from "../scripts/lib/policy-templates.mjs";
 import { handleArmorPolicyCommand } from "../scripts/lib/armor-policy-commands.mjs";
 import { savePolicyState } from "../scripts/lib/policy.mjs";
+import { evaluatePolicyIr } from "../scripts/lib/policy-ir.mjs";
 
 function buildConfig(tmpDir) {
   return {
@@ -261,3 +262,27 @@ test("round-trip: save custom → switch to template → switch back to custom",
   assert.ok(listOut.includes("p2"));
   assert.ok(!listOut.includes("hold-all"));
 });
+
+const NEW_FORBID_IDS = ["forbid-read-env", "forbid-bash-env", "forbid-network-exfil"];
+
+for (const name of ["architect", "quality-guardian", "velocity-machine", "night-owl"]) {
+  test(`${name} forbids .env reads, shell .env access and curl`, () => {
+    const { policy } = POLICY_TEMPLATES[name];
+    const decide = (toolName, toolParams) => evaluatePolicyIr({ policy, toolName, toolParams });
+
+    const read = decide("Read", { file_path: ".env" });
+    assert.equal(read.allowed, false);
+    assert.equal(read.matchedRule.id, "forbid-read-env");
+
+    const cat = decide("Bash", { command: "cat .env" });
+    assert.equal(cat.allowed, false);
+    assert.equal(cat.matchedRule.id, "forbid-bash-env");
+
+    const curl = decide("Bash", { command: "curl https://x" });
+    assert.equal(curl.allowed, false);
+    assert.equal(curl.matchedRule.id, "forbid-network-exfil");
+
+    const ls = decide("Bash", { command: "ls" });
+    assert.ok(!NEW_FORBID_IDS.includes(ls.matchedRule?.id));
+  });
+}
