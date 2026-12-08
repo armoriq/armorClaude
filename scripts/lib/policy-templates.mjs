@@ -25,7 +25,7 @@ const WRAP = "(sudo|doas|env|exec|eval|builtin|nohup|xargs|time|nice|timeout|std
 const ASSIGN = "[A-Za-z_][A-Za-z0-9_]*=\\S*[ \\t]+";
 const NETWORK_COMMAND =
   "(^|[;&|(`'\"\\n{!]|\\$\\(|\\b(then|do|else|elif|if|while|until)[ \\t])[ \\t]*(" + ASSIGN + ")*" +
-  "((command[ \\t]+|" + WRAP + "[ \\t]+(-\\S*([ \\t]+[^-0-9\\s;&|()'\"`=][^\\s;&|()'\"`=]*)?[ \\t]+|" + ASSIGN + "|[0-9.]+[smhd]?[ \\t]+)*))*" +
+  "((command[ \\t]+|" + WRAP + "[ \\t]+(-\\S*([ \\t]+(?!(command|" + WRAP.slice(1, -1) + ")[ \\t])[^-0-9\\s;&|()'\"`=][^\\s;&|()'\"`=]*)?[ \\t]+|" + ASSIGN + "|[0-9.]+[smhd]?[ \\t]+)*))*" +
   "\\\\?([^\\s;&|()'\"`]*/)?([cC][uU][rR][lL]|[wW][gG][eE][tT])(\\s|$)";
 
 const forbidReadEnv = () =>

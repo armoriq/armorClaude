@@ -333,3 +333,12 @@ for (const name of ["architect", "quality-guardian", "velocity-machine", "night-
     }
   });
 }
+
+test("network rule stays fast on repeated wrapper words", () => {
+  const { policy } = POLICY_TEMPLATES["velocity-machine"];
+  for (const unit of ["sudo -x ", "env -n nice ", "timeout -s K 5 A=1 "]) {
+    const started = performance.now();
+    evaluatePolicyIr({ policy, toolName: "Bash", toolParams: { command: `${unit.repeat(5000)}x` } });
+    assert.ok(performance.now() - started < 200, unit);
+  }
+});
