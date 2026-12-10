@@ -183,7 +183,6 @@ Whether calls are blocked comes from your login and the workspace mode above, no
 |----------|---------|-------------|
 | `ARMORCLAUDE_USE_SDK_INTENT` | `true` | Use ArmorIQ SDK for intent capture |
 | `ARMORCLAUDE_INTENT_URL` | — | Custom intent endpoint (overrides SDK) |
-| `ARMORCLAUDE_VERIFY_STEP_URL` | `<backend>/iap/verify-step` | IAP verify endpoint |
 | `ARMORCLAUDE_BACKEND_ENDPOINT` | production or localhost | IAP backend URL |
 | `ARMORCLAUDE_IAP_ENDPOINT` | production or localhost | CSRG service URL |
 | `ARMORCLAUDE_VALIDITY_SECONDS` | `60` | Intent token TTL |

@@ -26,10 +26,9 @@ const LOCAL = profile("my-rules", [statement("no-glob", "forbid", "Glob")]);
 
 const synced = (version, policy) => ({ version, updatedBy: "dashboard-sync", policy });
 
-async function orgWithoutPolicy(t, csrg = () => [200, { token: "csrg-policy-token" }]) {
+async function orgWithoutPolicy(t) {
   const backend = await startBackend({
     "GET /policies/profiles/active": () => [200, { version: 0, policy: null }],
-    "POST /intent": csrg,
   });
   return startHookSession(t, backend);
 }

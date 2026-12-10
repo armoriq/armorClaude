@@ -1330,7 +1330,7 @@ async function decidePreToolUse(input, config, ctx = {}) {
             process.env.ARMORCLAUDE_UPGRADE_URL ||
             "https://tools.armoriq.ai/tools/billing";
           billingNotice =
-            `⚠ ArmorIQ Pro required for remote audit & CSRG proofs. Your policy is ` +
+            `⚠ ArmorIQ Pro required for remote audit. Your policy is ` +
             `still enforced locally (allow / deny / hold). Upgrade: ${upgradeUrl}`;
         }
       } else if (enforceIntent && shouldDeny(config)) {
