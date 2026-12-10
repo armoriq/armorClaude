@@ -109,9 +109,7 @@ function effectiveConfigFor(configEnv) {
     merged,
     loginEnforcement(merged.apiKey, localMock, merged.orgMonitor, merged.orgModeUnknown)
   );
-  // verify-step endpoint derives from backendEndpoint; keep it consistent.
   if (configEnv.backendEndpoint) {
-    merged.verifyStepEndpoint = `${configEnv.backendEndpoint}/iap/verify-step`;
     merged.csrgEndpoint = config.csrgEndpoint || configEnv.backendEndpoint;
   }
   if (config.debug) {

@@ -1,9 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import path from "node:path";
-import { readFile, writeFile } from "node:fs/promises";
 import { loadPolicyState, savePolicyState } from "../scripts/lib/policy.mjs";
-import { canonicalPolicyHash } from "../scripts/lib/policy-ir.mjs";
 import { startBackend, startHookSession } from "./helpers/hook-session.mjs";
 
 const statement = (id, effect, tool) => ({
@@ -47,11 +45,6 @@ test("a policy synced from another org stops applying when the connected org has
     ...synced(1, OTHER_ORG),
     history: [synced(1, OTHER_ORG)],
   });
-  await writeFile(
-    path.join(dataDir, "crypto-policy-state.json"),
-    JSON.stringify({ policyDigest: canonicalPolicyHash(OTHER_ORG), token: {} })
-  );
-
   const started = JSON.stringify(await hook({ hook_event_name: "SessionStart" }));
   assert.match(started, /policy from your previous org no longer applies/);
   assert.doesNotMatch(started, /Policy synced from dashboard/);
@@ -62,8 +55,6 @@ test("a policy synced from another org stops applying when the connected org has
     state.policy.statements.map((s) => s.id),
     ["allow-all"]
   );
-  const crypto = JSON.parse(await readFile(path.join(dataDir, "crypto-policy-state.json"), "utf8"));
-  assert.equal(crypto.policyDigest, canonicalPolicyHash(state.policy));
 });
 
 test("the user's own local rules come back when the synced policy is dropped", async (t) => {
@@ -81,23 +72,6 @@ test("the user's own local rules come back when the synced policy is dropped", a
   );
   assert.match(reasonOf(await hook({ hook_event_name: "PreToolUse", ...glob })), /no-glob/);
   assert.equal((await loadPolicyState(policyFile)).policy.metadata.name, "my-rules");
-});
-
-test("a stale crypto digest is cleared when the new policy cannot be bound", async (t) => {
-  const { hook, dataDir } = await orgWithoutPolicy(t, () => [503, { error: "down" }]);
-  await savePolicyState(path.join(dataDir, "policy.json"), {
-    ...synced(1, OTHER_ORG),
-    history: [synced(1, OTHER_ORG)],
-  });
-  const cryptoFile = path.join(dataDir, "crypto-policy-state.json");
-  await writeFile(
-    cryptoFile,
-    JSON.stringify({ policyDigest: canonicalPolicyHash(OTHER_ORG), token: {} })
-  );
-
-  await hook({ hook_event_name: "SessionStart" });
-  assert.equal(await hook({ hook_event_name: "PreToolUse", ...write }), null);
-  assert.equal(JSON.parse(await readFile(cryptoFile, "utf8")), null);
 });
 
 test("a synced policy put back after the Monitor stand-in is still dropped", async (t) => {
