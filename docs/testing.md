@@ -7,7 +7,7 @@ People, review bots and coding agents all review this repo against this file. `C
 Write a test for behaviour that can break and costs us when it does:
 
 - Hook enforcement: OPA enforcement, policy evaluation and merge, the MCP gate (`tests/opa-enforcement.test.mjs`, `tests/policy.test.mjs`, `tests/policy-merge.test.mjs`, `tests/mcp-gate.test.mjs`).
-- Failing closed when a policy is missing, malformed or fails its integrity check (`tests/crypto-integrity.test.mjs`, `tests/crypto-policy.test.mjs`).
+- Failing closed when a policy is missing, malformed or fails its integrity check (`tests/crypto-integrity.test.mjs`).
 - The plugin manifest Claude Code loads (`tests/plugin-manifest.test.mjs`).
 - Installing over an existing install (`tests/installer.test.mjs`), and never touching the real `~/.claude`.
 - The logic a bug fix changed.
