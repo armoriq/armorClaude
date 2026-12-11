@@ -141,9 +141,8 @@ armorClaude/
 │       ├── engine.mjs            # Main handlers for all hook events
 │       ├── config.mjs            # Configuration (env vars + userConfig)
 │       ├── planner.mjs           # Plan parsing (plan file + JSON block)
-│       ├── intent.mjs            # Intent token verification & CSRG proofs
-│       ├── iap-service.mjs       # IAP backend (verify-step, audit, CSRG)
-│       ├── crypto-policy.mjs     # Merkle tree policy binding (CSRG)
+│       ├── intent.mjs            # Intent token requests and plan checks
+│       ├── iap-service.mjs       # IAP backend (audit) and SDK trust calls
 │       ├── policy.mjs            # Policy evaluation & management
 │       ├── runtime-state.mjs     # Session & tool discovery tracking
 │       ├── hook-output.mjs       # Hook response formatters
@@ -184,7 +183,6 @@ Whether calls are blocked comes from your login and the workspace mode above, no
 |----------|---------|-------------|
 | `ARMORCLAUDE_USE_SDK_INTENT` | `true` | Use ArmorIQ SDK for intent capture |
 | `ARMORCLAUDE_INTENT_URL` | — | Custom intent endpoint (overrides SDK) |
-| `ARMORCLAUDE_VERIFY_STEP_URL` | `<backend>/iap/verify-step` | IAP verify endpoint |
 | `ARMORCLAUDE_BACKEND_ENDPOINT` | production or localhost | IAP backend URL |
 | `ARMORCLAUDE_IAP_ENDPOINT` | production or localhost | CSRG service URL |
 | `ARMORCLAUDE_VALIDITY_SECONDS` | `60` | Intent token TTL |
@@ -193,14 +191,6 @@ Whether calls are blocked comes from your login and the workspace mode above, no
 | Variable | Default | Description |
 |----------|---------|-------------|
 | `ARMORCLAUDE_PLANNING_ENABLED` | `true` | Inject directive telling Claude to register an intent plan |
-
-**Crypto Policy Binding:**
-| Variable | Default | Description |
-|----------|---------|-------------|
-| `ARMORCLAUDE_CRYPTO_POLICY_ENABLED` | `false` | Merkle tree policy binding |
-| `CSRG_URL` | IAP endpoint | CSRG service URL |
-| `REQUIRE_CSRG_PROOFS` | `true` | Require cryptographic proofs |
-| `CSRG_VERIFY_ENABLED` | `true` | Enable CSRG verification |
 
 **Audit Logging:**
 | Variable | Default | Description |
@@ -253,7 +243,6 @@ Primary commands:
 - `/armor policy cancel [proposal-id]` — discard a staged proposal
 - `/armor yes` — apply the current staged proposal
 - `/armor no` — discard the current staged proposal
-- `/armor policy rebind` — reissue the crypto policy token for the current policy
 - `/armor profile save <name>` — save the current policy as a profile
 - `/armor mcp approve <server>` — approve an MCP server
 

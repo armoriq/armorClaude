@@ -6,7 +6,7 @@ const INTO_DESTINATION = new Set(["cp", "install", "ln"]);
 const WRITE_COMMANDS = new Set([...EVERY_OPERAND, ...INTO_DESTINATION, "mv", "sed", "dd"]);
 const SEPARATOR = /^(&&|\|\||[;|&\n(){}])$/;
 const POLICY_ADMIN =
-  /armor-policy-commands|handleArmorPolicyCommand|armor-policy-cli|savePolicyState|writeJson|policy-pending|crypto-policy-state/i;
+  /armor-policy-commands|handleArmorPolicyCommand|armor-policy-cli|savePolicyState|writeJson|policy-pending/i;
 const INTERPRETERS = new Set([
   "node",
   "nodejs",
