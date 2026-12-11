@@ -19,6 +19,32 @@ function policy(name, description, defaults, statements) {
   };
 }
 
+const ENV_FILE = "(^|[/\\\\])\\.[eE][nN][vV]($|\\.)";
+const ENV_IN_COMMAND = "(^|[\\s/\\\\'\"=<>(:@,{;|&`])\\.[eE][nN][vV]($|[\\s'\".;|&)<>*?`},])";
+const WRAP = "(sudo|doas|env|exec|eval|builtin|nohup|xargs|time|nice|timeout|stdbuf)";
+const ASSIGN = "[A-Za-z_][A-Za-z0-9_]*=\\S*[ \\t]+";
+const NETWORK_COMMAND =
+  "(^|[;&|(`'\"\\n{!]|\\$\\(|\\b(then|do|else|elif|if|while|until)[ \\t])[ \\t]*(" + ASSIGN + ")*" +
+  "((command[ \\t]+|" + WRAP + "[ \\t]+(-\\S*([ \\t]+(?!(command|" + WRAP.slice(1, -1) + ")[ \\t])[^-0-9\\s;&|()'\"`=][^\\s;&|()'\"`=]*)?[ \\t]+|" + ASSIGN + "|[0-9.]+[smhd]?[ \\t]+)*))*" +
+  "\\\\?([^\\s;&|()'\"`]*/)?([cC][uU][rR][lL]|[wW][gG][eE][tT])(\\s|$)";
+
+const forbidReadEnv = () =>
+  statement("forbid-read-env", "forbid", { type: "tool", in: ["Read", "Grep"] }, [
+    { field: "file.path", op: "matches", value: ENV_FILE },
+  ]);
+const forbidBashEnv = () =>
+  statement("forbid-bash-env", "forbid", { type: "tool", eq: "Bash" }, [
+    { field: "file.path", op: "matches", value: ENV_FILE },
+  ]);
+const forbidBashEnvText = () =>
+  statement("forbid-bash-env-text", "forbid", { type: "tool", eq: "Bash" }, [
+    { field: "bash.raw", op: "matches", value: ENV_IN_COMMAND },
+  ]);
+const forbidNetworkExfil = () =>
+  statement("forbid-network-exfil", "forbid", { type: "tool", eq: "Bash" }, [
+    { field: "bash.raw", op: "matches", value: NETWORK_COMMAND },
+  ]);
+
 export const POLICY_TEMPLATES = {
   "all-allow": {
     name: "All Allow",
@@ -80,6 +106,10 @@ export const POLICY_TEMPLATES = {
         statement("forbid-force-push", "forbid", { type: "tool", eq: "Bash" }, [
           { field: "bash.raw", op: "matches", value: "git push.*--force" },
         ]),
+        forbidReadEnv(),
+        forbidBashEnv(),
+        forbidBashEnvText(),
+        forbidNetworkExfil(),
         statement("hold-deploy", "require_approval", { type: "tool", eq: "Bash" }, [
           { field: "bash.raw", op: "matches", value: "deploy" },
         ]),
@@ -110,9 +140,10 @@ export const POLICY_TEMPLATES = {
       "Read and test freely, gate CI and secrets, cautious default",
       { decision: "hold" },
       [
-        statement("forbid-read-env", "forbid", { type: "tool", eq: "Read" }, [
-          { field: "file.path", op: "matches", value: "\\.env" },
-        ]),
+        forbidReadEnv(),
+        forbidBashEnv(),
+        forbidBashEnvText(),
+        forbidNetworkExfil(),
         statement(
           "hold-write-github",
           "require_approval",
@@ -156,9 +187,10 @@ export const POLICY_TEMPLATES = {
         statement("forbid-publish", "forbid", { type: "tool", eq: "Bash" }, [
           { field: "bash.raw", op: "matches", value: "publish" },
         ]),
-        statement("forbid-read-env", "forbid", { type: "tool", eq: "Read" }, [
-          { field: "file.path", op: "matches", value: "\\.env" },
-        ]),
+        forbidReadEnv(),
+        forbidBashEnv(),
+        forbidBashEnvText(),
+        forbidNetworkExfil(),
         statement("allow-read-tools", "permit", {
           type: "tool",
           in: ["Read", "Grep", "Glob", "WebSearch"],
@@ -201,9 +233,10 @@ export const POLICY_TEMPLATES = {
           type: "tool",
           in: ["Read", "Grep", "Glob", "WebSearch"],
         }),
-        statement("forbid-read-env", "forbid", { type: "tool", eq: "Read" }, [
-          { field: "file.path", op: "matches", value: "\\.env" },
-        ]),
+        forbidReadEnv(),
+        forbidBashEnv(),
+        forbidBashEnvText(),
+        forbidNetworkExfil(),
       ]
     ),
   },
