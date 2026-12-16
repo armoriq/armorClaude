@@ -4,6 +4,12 @@ Changes to the ArmorClaude plugin, newest first. A stable install picks up code 
 
 ## [Unreleased]
 
+## [0.2.25] - 2026-12-16
+
+- fix(policy): stop calling CSRG `/intent` when a crypto policy changes, and delete the verify-step and proof headers. Production CSRG is about to require conmap's credential on `/intent`, which would make every policy change from an older copy fail with "Crypto policy rebind failed" (#573)
+- feat(policy): the built-in policy templates forbid `.env` reads and `curl`, with the rules anchored so normal commands still pass and the wrapper, `eval` and `if`/`while`/`until` bypasses closed (#572)
+- ci: the back-merge job no longer runs the fetch that broke it (#570)
+
 ## [0.2.24] - 2026-11-30
 
 - Workspace v2 folder rules now cover direct file reads and shell calls that name a file path (#565).
