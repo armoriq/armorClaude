@@ -28,13 +28,8 @@ import {
   extractAllowedActions,
   findPlanStepIndices,
   getSdkClient,
-  getSessionTokenUsedStepIndices,
-  parseCsrgProofHeaders,
   planCheckDenial,
-  recordSessionTokenUsedStepIndices,
   requestIntent,
-  resolveCsrgProofsFromToken,
-  validateCsrgProofHeaders,
 } from "./intent.mjs";
 import { createIapService, reanchorViaSdk, revokeViaSdk } from "./iap-service.mjs";
 import { PolicyFileError, computePolicyHash, evaluatePolicy, loadPolicyState } from "./policy.mjs";
@@ -222,7 +217,6 @@ function invalidateTokenOnPolicyChange(session, currentPolicyHash) {
   session.allowedActions = [];
   session.expiresAt = 0;
   session.policyHash = currentPolicyHash;
-  delete session.intentExecution;
   if (session.planCaptured) {
     delete session.plan;
     delete session.planCaptured;
@@ -240,7 +234,6 @@ function invalidateTokenOnCompilerChange(session) {
   session.allowedActions = [];
   session.expiresAt = 0;
   session.intentPolicyCompilerVersion = INTENT_POLICY_COMPILER_VERSION;
-  delete session.intentExecution;
   return true;
 }
 
@@ -251,45 +244,6 @@ function hasInputIntentToken(input) {
     input?.intent_token,
     input?.intentToken,
   ].some((value) => typeof value === "string" && value.trim());
-}
-
-function formatRemoteVerifyDeny(toolName, verifyResult) {
-  const reason = verifyResult?.reason || `intent verification denied for ${toolName}`;
-  const validation = isPlainObject(verifyResult?.policyValidation)
-    ? verifyResult.policyValidation
-    : null;
-  const parts = [
-    `ArmorClaude remote IAP verify-step denied ${toolName}: ${reason}.`,
-    "Local ArmorClaude policy allowed the tool; the backend token/step verification layer denied it.",
-  ];
-  if (validation) {
-    const details = [];
-    if (typeof validation.decision_source === "string") {
-      details.push(`source=${validation.decision_source}`);
-    }
-    if (Array.isArray(validation.denied_tools) && validation.denied_tools.length > 0) {
-      details.push(`denied_tools=${validation.denied_tools.join(",")}`);
-    }
-    if (Array.isArray(validation.allowed_tools) && validation.allowed_tools.length > 0) {
-      details.push(`allowed_tools=${validation.allowed_tools.join(",")}`);
-    }
-    if (Array.isArray(validation.matched_policies) && validation.matched_policies.length > 0) {
-      const matched = validation.matched_policies
-        .map((entry) => entry?.name || entry?.id || entry?.policy_id)
-        .filter(Boolean)
-        .slice(0, 3);
-      if (matched.length > 0) {
-        details.push(`matched_policies=${matched.join(",")}`);
-      }
-    }
-    if (details.length > 0) {
-      parts.push(`Backend policy validation: ${details.join("; ")}.`);
-    }
-  }
-  parts.push(
-    "Refresh the intent after policy changes, and if this persists, update/sync the ArmorIQ backend policy for this agent/workspace."
-  );
-  return parts.join(" ");
 }
 
 function readIntentTokenRaw(input, session) {
@@ -1192,8 +1146,6 @@ async function decidePreToolUse(input, config, ctx = {}) {
       expiresAt: pending.expiresAt,
       policyHash: pending.policyHash || pendingPolicyHash,
       intentPolicyCompilerVersion: INTENT_POLICY_COMPILER_VERSION,
-      // Reset per-token execution tracking when a new plan replaces the old.
-      intentExecution: undefined,
     });
     await saveRuntimeState(config.runtimeFile, runtimeState);
     await unlink(pendingPath).catch(() => {});
@@ -1208,27 +1160,6 @@ async function decidePreToolUse(input, config, ctx = {}) {
   // policy with a deny/require_approval keeps full enforcement.
   const allowAll = isFrictionlessAllowPolicy(policyState.policy);
   const enforceIntent = config.intentRequired && !allowAll;
-
-  // Crypto policy digest check
-  if (config.cryptoPolicyEnabled) {
-    try {
-      const { createCryptoPolicyService } = await import("./crypto-policy.mjs");
-      const cryptoService = createCryptoPolicyService(config);
-      const cachedState = await cryptoService.loadCachedState();
-      if (cachedState?.policyDigest) {
-        const check = cryptoService.verifyPolicyDigest(currentPolicyHash, cachedState.policyDigest);
-        if (!check.valid) {
-          return denyOrAllow(
-            config,
-            "crypto_policy_mismatch",
-            `ArmorClaude crypto policy mismatch: ${check.reason}`
-          );
-        }
-      }
-    } catch (error) {
-      debugLog(config, `crypto policy check error: ${error}`);
-    }
-  }
 
   // --- Policy evaluation: dispatch based on enforcement engine ---
   let policyDecision = await evaluateConfiguredPolicy(config, policyState, toolName, toolInput);
@@ -1270,10 +1201,6 @@ async function decidePreToolUse(input, config, ctx = {}) {
   // policy deny/hold/allow is still enforced.
   let billingDegraded = false;
   let billingNotice = "";
-  let usedStepIndices =
-    intentTokenRaw && localPlan
-      ? getSessionTokenUsedStepIndices(session, intentTokenRaw)
-      : undefined;
 
   // Proactive refresh: if the token is about to expire and we still have the
   // plan, re-issue silently so the user never sees a "token expired" deny in
@@ -1384,10 +1311,6 @@ async function decidePreToolUse(input, config, ctx = {}) {
       intentTokenRaw = typeof merged.intentTokenRaw === "string" ? merged.intentTokenRaw : "";
       localPlan = merged.plan || localPlan;
       localExpiresAt = merged.expiresAt || localExpiresAt;
-      usedStepIndices =
-        intentTokenRaw && localPlan
-          ? getSessionTokenUsedStepIndices(merged, intentTokenRaw)
-          : undefined;
     } catch (error) {
       if (allowAll) upsertSession(runtimeState, sessionId, { intentRequestFailed: true });
       const message = error instanceof Error ? error.message : String(error);
@@ -1407,7 +1330,7 @@ async function decidePreToolUse(input, config, ctx = {}) {
             process.env.ARMORCLAUDE_UPGRADE_URL ||
             "https://tools.armoriq.ai/tools/billing";
           billingNotice =
-            `⚠ ArmorIQ Pro required for remote audit & CSRG proofs. Your policy is ` +
+            `⚠ ArmorIQ Pro required for remote audit. Your policy is ` +
             `still enforced locally (allow / deny / hold). Upgrade: ${upgradeUrl}`;
         }
       } else if (enforceIntent && shouldDeny(config)) {
@@ -1433,74 +1356,6 @@ async function decidePreToolUse(input, config, ctx = {}) {
       }
       localPlan = tokenCheck.plan || localPlan;
       remoteAllowed = true;
-    }
-  }
-
-  // --- CSRG proof handling ---
-  const parsedProofs = parseCsrgProofHeaders(input);
-  if (parsedProofs.error && !allowAll) {
-    return denyOrAllow(config, "csrg_proof_invalid", parsedProofs.error);
-  }
-  let csrgProofs = parsedProofs.proofs;
-  if (!csrgProofs && intentTokenRaw && localPlan && typeof localPlan === "object") {
-    const resolved = resolveCsrgProofsFromToken({
-      intentTokenRaw,
-      plan: localPlan,
-      toolName,
-      toolParams: toolInput,
-      usedStepIndices,
-    });
-    if (resolved) {
-      csrgProofs = resolved;
-    }
-  }
-  const proofError = validateCsrgProofHeaders(
-    csrgProofs,
-    config.requireCsrgProofs &&
-      config.csrgVerifyEnabled &&
-      Boolean(config.verifyStepEndpoint) &&
-      Boolean(intentTokenRaw)
-  );
-  if (proofError && !allowAll) {
-    return denyOrAllow(config, "csrg_proof_rejected", proofError);
-  }
-
-  // --- Remote step verification ---
-  if (intentTokenRaw && config.verifyStepEndpoint && config.csrgVerifyEnabled) {
-    try {
-      const iapService = createIapService(config);
-      const verifyResult = await iapService.verifyStep(intentTokenRaw, csrgProofs, toolName);
-      if (!verifyResult.skipped) {
-        remoteAllowed = verifyResult.allowed === true;
-      }
-      if (verifyResult.allowed === false && !allowAll) {
-        return denyOrAllow(
-          config,
-          "remote_verify_denied",
-          formatRemoteVerifyDeny(toolName, verifyResult)
-        );
-      }
-      const merged = mergeIntentIntoSession(session, verifyResult, config);
-      merged.policyHash = currentPolicyHash;
-      merged.intentPolicyCompilerVersion = INTENT_POLICY_COMPILER_VERSION;
-      upsertSession(runtimeState, sessionId, merged);
-      localPlan = merged.plan || localPlan;
-      localExpiresAt = merged.expiresAt || localExpiresAt;
-      if (typeof verifyResult.stepIndex === "number") {
-        const indices = usedStepIndices || new Set();
-        indices.add(verifyResult.stepIndex);
-        recordSessionTokenUsedStepIndices(merged, intentTokenRaw, indices);
-      } else if (usedStepIndices && intentTokenRaw) {
-        recordSessionTokenUsedStepIndices(merged, intentTokenRaw, usedStepIndices);
-      }
-    } catch (error) {
-      const message = error instanceof Error ? error.message : String(error);
-      const deny =
-        !allowAll &&
-        denyOrAllow(config, "remote_verify_failed", `ArmorClaude verify-step failed: ${message}`);
-      if (deny) {
-        return deny;
-      }
     }
   }
 

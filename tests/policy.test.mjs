@@ -3,7 +3,6 @@ import assert from "node:assert/strict";
 import { mkdtemp } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
-import http from "node:http";
 import { handlePreToolUse, handleUserPromptSubmit } from "../scripts/lib/engine.mjs";
 import { checkToolAgainstPlan } from "../scripts/lib/intent.mjs";
 import {
@@ -25,7 +24,6 @@ function buildConfig(tmpDir, overrides = {}) {
     apiKey: "",
     useSdkIntent: false,
     intentEndpoint: "",
-    verifyStepEndpoint: "",
     validitySeconds: 60,
     timeoutMs: 8000,
     maxRetries: 1,
@@ -36,9 +34,6 @@ function buildConfig(tmpDir, overrides = {}) {
     agentId: "test-agent",
     contextId: "default",
     intentRequired: false,
-    requireCsrgProofs: true,
-    csrgVerifyEnabled: true,
-    cryptoPolicyEnabled: false,
     auditEnabled: false,
     planningEnabled: false,
     debug: false,
@@ -50,15 +45,6 @@ function buildConfig(tmpDir, overrides = {}) {
     },
     ...overrides,
   };
-}
-
-function startMockServer(handler) {
-  return new Promise((resolve) => {
-    const server = http.createServer(handler);
-    server.listen(0, "127.0.0.1", () => {
-      resolve({ server, url: `http://127.0.0.1:${server.address().port}` });
-    });
-  });
 }
 
 // An all-allow policy, also the default with no policy.json, disables the
@@ -327,10 +313,7 @@ test("handlePreToolUse lets Claude coordination tools bypass user policy default
 test("handlePreToolUse blocks direct policy file writes before policy/intent checks", async () => {
   const tmp = await mkdtemp(path.join(os.tmpdir(), "armorclaude-test-"));
   const config = buildConfig(tmp, { intentRequired: false });
-  const targets = [
-    { tool_name: "Write", tool_input: { file_path: config.policyFile } },
-    { tool_name: "Edit", tool_input: { file_path: path.join(tmp, "crypto-policy-state.json") } },
-  ];
+  const targets = [{ tool_name: "Write", tool_input: { file_path: config.policyFile } }];
   for (const target of targets) {
     const output = await handlePreToolUse(
       {
@@ -420,234 +403,118 @@ test("handlePreToolUse denies IR Bash program forbids with env-prefixed command"
   assert.match(output?.hookSpecificOutput?.permissionDecisionReason || "", /deny-psql-gcloud/);
 });
 
-test("handlePreToolUse invalidates stale intent token when policy hash changes before verify-step", async () => {
-  let verifyCalled = false;
-  const { server, url } = await startMockServer((req, res) => {
-    verifyCalled = true;
-    res.writeHead(200, { "Content-Type": "application/json" });
-    res.end(JSON.stringify({ allowed: false, reason: "stale token should not be verified" }));
-  });
-  try {
-    const tmp = await mkdtemp(path.join(os.tmpdir(), "armorclaude-test-"));
-    const config = buildConfig(tmp, {
-      intentRequired: false,
-      verifyStepEndpoint: `${url}/iap/verify-step`,
-      csrgVerifyEnabled: true,
-    });
-    await writeJson(config.policyFile, {
-      version: 2,
-      updatedAt: new Date().toISOString(),
-      policy: {
-        schemaVersion: "armor.policy.v1",
-        kind: "PolicyProfile",
-        metadata: { name: "allow-bash", description: "" },
-        defaults: { decision: "deny", conflictResolution: "deny_overrides" },
-        statements: [
-          {
-            id: "allow-all-bash",
-            effect: "permit",
-            principal: { type: "agent", id: "claude-code" },
-            action: { type: "tool", eq: "Bash" },
-            resource: { type: "workspace", scope: "current" },
-            conditions: [],
-          },
-        ],
-      },
-      history: [],
-    });
-    await writeJson(config.runtimeFile, {
-      sessions: {
-        stale: {
-          intentTokenRaw: JSON.stringify({ tokenId: "old", plan: { steps: [{ action: "Bash" }] } }),
-          policyHash: "old-policy-hash",
-          intentPolicyCompilerVersion: "sdk-csrg-policy-v1",
-          expiresAt: Math.floor(Date.now() / 1000) + 600,
+test("handlePreToolUse drops a cached intent token when the policy hash changes", async () => {
+  const tmp = await mkdtemp(path.join(os.tmpdir(), "armorclaude-test-"));
+  const config = buildConfig(tmp, { intentRequired: false });
+  await writeJson(config.policyFile, {
+    version: 2,
+    updatedAt: new Date().toISOString(),
+    policy: {
+      schemaVersion: "armor.policy.v1",
+      kind: "PolicyProfile",
+      metadata: { name: "allow-bash", description: "" },
+      defaults: { decision: "deny", conflictResolution: "deny_overrides" },
+      statements: [
+        {
+          id: "allow-all-bash",
+          effect: "permit",
+          principal: { type: "agent", id: "claude-code" },
+          action: { type: "tool", eq: "Bash" },
+          resource: { type: "workspace", scope: "current" },
+          conditions: [],
         },
+      ],
+    },
+    history: [],
+  });
+  await writeJson(config.runtimeFile, {
+    sessions: {
+      stale: {
+        intentTokenRaw: JSON.stringify({ tokenId: "old", plan: { steps: [{ action: "Bash" }] } }),
+        policyHash: "old-policy-hash",
+        intentPolicyCompilerVersion: "sdk-csrg-policy-v1",
+        expiresAt: Math.floor(Date.now() / 1000) + 600,
       },
-      mcpRegistry: {},
-    });
+    },
+    mcpRegistry: {},
+  });
 
-    const output = await handlePreToolUse(
-      {
-        hook_event_name: "PreToolUse",
-        session_id: "stale",
-        tool_name: "Bash",
-        intentTokenRaw: JSON.stringify({
-          tokenId: "old-from-resumed-input",
-          plan: { steps: [{ action: "Bash" }] },
-        }),
-        tool_input: { command: "psql -c '\\dt'" },
-      },
-      config
-    );
-    assert.equal(output, null);
-    assert.equal(verifyCalled, false);
-  } finally {
-    server.close();
-  }
+  const output = await handlePreToolUse(
+    {
+      hook_event_name: "PreToolUse",
+      session_id: "stale",
+      tool_name: "Bash",
+      intentTokenRaw: JSON.stringify({
+        tokenId: "old-from-resumed-input",
+        plan: { steps: [{ action: "Bash" }] },
+      }),
+      tool_input: { command: "psql -c '\\dt'" },
+    },
+    config
+  );
+  assert.equal(output, null);
+  const runtime = await readJson(config.runtimeFile, {});
+  assert.equal(runtime.sessions.stale.intentTokenRaw, "");
+  assert.notEqual(runtime.sessions.stale.policyHash, "old-policy-hash");
 });
 
 test("handlePreToolUse invalidates tokens minted by an old intent policy compiler", async () => {
-  let verifyCalled = false;
-  const { server, url } = await startMockServer((req, res) => {
-    verifyCalled = true;
-    res.writeHead(200, { "Content-Type": "application/json" });
-    res.end(
-      JSON.stringify({ allowed: false, reason: "old compiler token should not be verified" })
-    );
+  const tmp = await mkdtemp(path.join(os.tmpdir(), "armorclaude-test-"));
+  const config = buildConfig(tmp, { intentRequired: false });
+  const policy = {
+    schemaVersion: "armor.policy.v1",
+    kind: "PolicyProfile",
+    metadata: { name: "allow-bash", description: "" },
+    defaults: { decision: "deny", conflictResolution: "deny_overrides" },
+    statements: [
+      {
+        id: "allow-all-bash",
+        effect: "permit",
+        principal: { type: "agent", id: "claude-code" },
+        action: { type: "tool", eq: "Bash" },
+        resource: { type: "workspace", scope: "current" },
+        conditions: [],
+      },
+    ],
+  };
+  const policyHash = computePolicyHash({
+    ...policy,
+    rules: [{ id: "allow-all-bash", action: "allow", tool: "Bash" }],
   });
-  try {
-    const tmp = await mkdtemp(path.join(os.tmpdir(), "armorclaude-test-"));
-    const config = buildConfig(tmp, {
-      intentRequired: false,
-      verifyStepEndpoint: `${url}/iap/verify-step`,
-      csrgVerifyEnabled: true,
-    });
-    const policy = {
-      schemaVersion: "armor.policy.v1",
-      kind: "PolicyProfile",
-      metadata: { name: "allow-bash", description: "" },
-      defaults: { decision: "deny", conflictResolution: "deny_overrides" },
-      statements: [
-        {
-          id: "allow-all-bash",
-          effect: "permit",
-          principal: { type: "agent", id: "claude-code" },
-          action: { type: "tool", eq: "Bash" },
-          resource: { type: "workspace", scope: "current" },
-          conditions: [],
-        },
-      ],
-    };
-    const policyHash = computePolicyHash({
-      ...policy,
-      rules: [{ id: "allow-all-bash", action: "allow", tool: "Bash" }],
-    });
-    await writeJson(config.policyFile, {
-      version: 1,
-      updatedAt: new Date().toISOString(),
-      policy,
-      history: [],
-    });
-    await writeJson(config.runtimeFile, {
-      sessions: {
-        oldCompiler: {
-          intentTokenRaw: JSON.stringify({
-            jwtToken: "old",
-            plan: { steps: [{ action: "Bash" }] },
-          }),
+  await writeJson(config.policyFile, {
+    version: 1,
+    updatedAt: new Date().toISOString(),
+    policy,
+    history: [],
+  });
+  await writeJson(config.runtimeFile, {
+    sessions: {
+      oldCompiler: {
+        intentTokenRaw: JSON.stringify({
+          jwtToken: "old",
           plan: { steps: [{ action: "Bash" }] },
-          policyHash,
-          expiresAt: Math.floor(Date.now() / 1000) + 600,
-        },
+        }),
+        plan: { steps: [{ action: "Bash" }] },
+        policyHash,
+        expiresAt: Math.floor(Date.now() / 1000) + 600,
       },
-      mcpRegistry: {},
-    });
-
-    const output = await handlePreToolUse(
-      {
-        hook_event_name: "PreToolUse",
-        session_id: "oldCompiler",
-        tool_name: "Bash",
-        tool_input: { command: "psql -c '\\dt'" },
-      },
-      config
-    );
-    assert.equal(output, null);
-    assert.equal(verifyCalled, false);
-    const runtime = await readJson(config.runtimeFile, {});
-    assert.equal(runtime.sessions.oldCompiler.intentPolicyCompilerVersion, "sdk-csrg-policy-v1");
-    assert.equal(runtime.sessions.oldCompiler.intentTokenRaw, "");
-  } finally {
-    server.close();
-  }
-});
-
-test("handlePreToolUse reports remote IAP policy validation denials distinctly", async () => {
-  const { server, url } = await startMockServer((req, res) => {
-    res.writeHead(200, { "Content-Type": "application/json" });
-    res.end(
-      JSON.stringify({
-        allowed: false,
-        reason: "Policy denied path /steps/[0]/tool",
-        policyValidation: {
-          decision_source: "native",
-          denied_tools: ["Bash"],
-          allowed_tools: ["Read"],
-          matched_policies: [],
-        },
-      })
-    );
+    },
+    mcpRegistry: {},
   });
-  try {
-    const tmp = await mkdtemp(path.join(os.tmpdir(), "armorclaude-test-"));
-    const config = buildConfig(tmp, {
-      intentRequired: false,
-      verifyStepEndpoint: `${url}/iap/verify-step`,
-      csrgVerifyEnabled: true,
-      requireCsrgProofs: false,
-    });
-    const policy = {
-      schemaVersion: "armor.policy.v1",
-      kind: "PolicyProfile",
-      metadata: { name: "allow-bash", description: "" },
-      defaults: { decision: "deny", conflictResolution: "deny_overrides" },
-      statements: [
-        {
-          id: "allow-all-bash",
-          effect: "permit",
-          principal: { type: "agent", id: "claude-code" },
-          action: { type: "tool", eq: "Bash" },
-          resource: { type: "workspace", scope: "current" },
-          conditions: [],
-        },
-      ],
-    };
-    const policyHash = computePolicyHash({
-      ...policy,
-      rules: [{ id: "allow-all-bash", action: "allow", tool: "Bash" }],
-    });
-    const plan = { steps: [{ action: "Bash" }], metadata: { goal: "db check" } };
-    await writeJson(config.policyFile, {
-      version: 1,
-      updatedAt: new Date().toISOString(),
-      policy,
-      history: [],
-    });
-    await writeJson(config.runtimeFile, {
-      sessions: {
-        remote: {
-          intentTokenRaw: JSON.stringify({
-            jwtToken: "jwt-abc",
-            plan,
-            policyValidation: { decision_source: "native", denied_tools: ["Bash"] },
-          }),
-          plan,
-          policyHash,
-          intentPolicyCompilerVersion: "sdk-csrg-policy-v1",
-          expiresAt: Math.floor(Date.now() / 1000) + 600,
-        },
-      },
-      mcpRegistry: {},
-    });
 
-    const output = await handlePreToolUse(
-      {
-        hook_event_name: "PreToolUse",
-        session_id: "remote",
-        tool_name: "Bash",
-        tool_input: { command: "psql -c '\\dt'" },
-      },
-      config
-    );
-    const reason = output?.hookSpecificOutput?.permissionDecisionReason || "";
-    assert.equal(output?.hookSpecificOutput?.permissionDecision, "deny");
-    assert.match(reason, /remote IAP verify-step denied Bash/);
-    assert.match(reason, /backend token\/step verification layer denied/);
-    assert.match(reason, /denied_tools=Bash/);
-  } finally {
-    server.close();
-  }
+  const output = await handlePreToolUse(
+    {
+      hook_event_name: "PreToolUse",
+      session_id: "oldCompiler",
+      tool_name: "Bash",
+      tool_input: { command: "psql -c '\\dt'" },
+    },
+    config
+  );
+  assert.equal(output, null);
+  const runtime = await readJson(config.runtimeFile, {});
+  assert.equal(runtime.sessions.oldCompiler.intentPolicyCompilerVersion, "sdk-csrg-policy-v1");
+  assert.equal(runtime.sessions.oldCompiler.intentTokenRaw, "");
 });
 
 test("handlePreToolUse denies missing intent when strict", async () => {
