@@ -16,16 +16,11 @@ import {
   getTrustOps,
   saveRuntimeState,
 } from "../scripts/lib/runtime-state.mjs";
+import { startBackend } from "./helpers/hook-session.mjs";
 
-function mockClient({ revoke, reanchor, delegateSubtree } = {}) {
+function mockClient({ revoke, delegateSubtree } = {}) {
   return {
     revoke: revoke || (async () => ({ trustId: "tr_revoke_default" })),
-    reanchor:
-      reanchor ||
-      (async () => ({
-        trustId: "tr_reanchor_default",
-        delta: { payload: { from_hash: "h1", to_hash: "h2" } },
-      })),
     delegateSubtree:
       delegateSubtree ||
       (async () => ({
@@ -39,48 +34,78 @@ function mockClient({ revoke, reanchor, delegateSubtree } = {}) {
 
 const baseConfig = { apiKey: "ak_test", useSdkIntent: true };
 
-test("reanchorViaSdk forwards token + plan + reason to client.reanchor", async () => {
-  let captured = null;
-  const client = mockClient({
-    reanchor: async (token, plan, reason) => {
-      captured = { token, plan, reason };
-      return { trustId: "tr_42", delta: { payload: { from_hash: "AAA", to_hash: "BBB" } } };
-    },
-  });
+const planOneToken = {
+  tokenId: "ref-1",
+  planId: "plan-1",
+  rawToken: { token: { plan_hash: "hash-1", signature: "sig-1" } },
+};
+
+async function trustBackend(t, reply) {
+  const backend = await startBackend({ "POST /iap/trust/reanchor": reply });
+  t.after(() => backend.close());
+  return {
+    backend,
+    config: { ...baseConfig, backendEndpoint: backend.url, timeoutMs: 8000 },
+  };
+}
+
+// regression: #574
+test("reanchorViaSdk posts the plan's signed token, plan id, new plan and reason", async (t) => {
+  const { backend, config } = await trustBackend(t, () => [
+    201,
+    { trustId: "tr_42", delta: { payload: { from_hash: "AAA", to_hash: "BBB" } } },
+  ]);
   const result = await reanchorViaSdk({
-    getClient: () => client,
-    config: baseConfig,
-    intentToken: { tokenId: "tok_1" },
+    config,
+    intentToken: planOneToken,
     updatedPlan: { goal: "g", steps: [{ action: "x" }] },
     reason: "plan grew",
   });
-  assert.equal(result.ok, true);
-  assert.equal(result.trustId, "tr_42");
-  assert.equal(result.fromHash, "AAA");
-  assert.equal(result.toHash, "BBB");
-  assert.deepEqual(captured?.plan, { goal: "g", steps: [{ action: "x" }] });
-  assert.equal(captured?.reason, "plan grew");
+  assert.deepEqual(result, { ok: true, trustId: "tr_42", fromHash: "AAA", toHash: "BBB" });
+  assert.deepEqual(
+    backend.requests.map((r) => [r.route, r.body]),
+    [
+      [
+        "POST /iap/trust/reanchor",
+        {
+          token: { plan_hash: "hash-1", signature: "sig-1" },
+          newPlan: { goal: "g", steps: [{ action: "x" }] },
+          reason: "plan grew",
+          planId: "plan-1",
+        },
+      ],
+    ]
+  );
 });
 
-test("reanchorViaSdk returns ok=false when SDK throws (does not propagate)", async () => {
-  const client = mockClient({
-    reanchor: async () => {
-      throw new Error("iap unreachable");
-    },
-  });
+// regression: #574
+test("reanchorViaSdk reports the backend's refusal with its status", async (t) => {
+  const { config } = await trustBackend(t, () => [404, { message: "Plan not found" }]);
   const result = await reanchorViaSdk({
-    getClient: () => client,
-    config: baseConfig,
-    intentToken: { tokenId: "x" },
+    config,
+    intentToken: planOneToken,
     updatedPlan: { steps: [] },
   });
   assert.equal(result.ok, false);
-  assert.match(result.error, /iap unreachable/);
+  assert.equal(result.status, 404);
+  assert.equal(result.error, "Plan not found");
+});
+
+// regression: #574
+test("reanchorViaSdk sends nothing when the stored token has no signed token", async (t) => {
+  const { backend, config } = await trustBackend(t, () => [201, {}]);
+  const result = await reanchorViaSdk({
+    config,
+    intentToken: { tokenId: "ref-1", planId: "plan-1", rawToken: { token: {} } },
+    updatedPlan: { steps: [] },
+  });
+  assert.equal(result.ok, false);
+  assert.match(result.error, /no signed intent token/);
+  assert.equal(backend.requests.length, 0);
 });
 
 test("reanchorViaSdk fails fast when SDK is disabled (no apiKey)", async () => {
   const result = await reanchorViaSdk({
-    getClient: () => mockClient(),
     config: { useSdkIntent: true },
     intentToken: {},
     updatedPlan: { steps: [] },
@@ -90,13 +115,9 @@ test("reanchorViaSdk fails fast when SDK is disabled (no apiKey)", async () => {
 });
 
 test("reanchorViaSdk validates required args", async () => {
-  const a = await reanchorViaSdk({ getClient: () => mockClient(), config: baseConfig });
+  const a = await reanchorViaSdk({ config: baseConfig });
   assert.equal(a.ok, false);
-  const b = await reanchorViaSdk({
-    getClient: () => mockClient(),
-    config: baseConfig,
-    intentToken: {},
-  });
+  const b = await reanchorViaSdk({ config: baseConfig, intentToken: {} });
   assert.equal(b.ok, false);
 });
 
@@ -111,7 +132,7 @@ test("revokeViaSdk forwards full intent token + reason + cascade to client.revok
   const result = await revokeViaSdk({
     getClient: () => client,
     config: baseConfig,
-    intentToken: { tokenId: "parent_token" },
+    intentToken: planOneToken,
     reason: "stop",
     cascade: true,
   });
@@ -122,23 +143,24 @@ test("revokeViaSdk forwards full intent token + reason + cascade to client.revok
   assert.equal(captured?.opts?.cascade, true);
 });
 
-test("revokeViaSdk synthesizes minimal token when only tokenId is given", async () => {
-  let captured = null;
+// regression: #574
+test("revokeViaSdk sends nothing without the plan's signed token", async () => {
+  const calls = [];
   const client = mockClient({
     revoke: async (token) => {
-      captured = token;
+      calls.push(token);
       return { trustId: "tr_via_id" };
     },
   });
   const result = await revokeViaSdk({
     getClient: () => client,
     config: baseConfig,
-    tokenId: "tok_only",
+    intentToken: { tokenId: "ref-1", planId: "plan-1", rawToken: { token: {} } },
     reason: "operator",
   });
-  assert.equal(result.ok, true);
-  assert.equal(captured?.tokenId, "tok_only");
-  assert.equal(captured?.token_id, "tok_only");
+  assert.equal(result.ok, false);
+  assert.match(result.error, /no signed intent token/);
+  assert.equal(calls.length, 0);
 });
 
 test("revokeViaSdk swallows SDK errors and reports", async () => {
@@ -150,7 +172,7 @@ test("revokeViaSdk swallows SDK errors and reports", async () => {
   const result = await revokeViaSdk({
     getClient: () => client,
     config: baseConfig,
-    intentToken: { tokenId: "t" },
+    intentToken: planOneToken,
     reason: "x",
   });
   assert.equal(result.ok, false);

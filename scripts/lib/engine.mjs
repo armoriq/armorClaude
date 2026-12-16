@@ -1106,7 +1106,6 @@ async function decidePreToolUse(input, config, ctx = {}) {
               }
             }
             const result = await reanchorViaSdk({
-              getClient: getSdkClient,
               config,
               intentToken: priorTokenObj,
               updatedPlan: pending.plan,

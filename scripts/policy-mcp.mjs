@@ -329,7 +329,6 @@ async function run() {
         return toTextResult("No intent token in session state.");
       }
       const result = await reanchorViaSdk({
-        getClient: getSdkClient,
         config,
         intentToken,
         updatedPlan,

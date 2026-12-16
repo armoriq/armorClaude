@@ -4,6 +4,8 @@ Changes to the ArmorClaude plugin, newest first. A stable install picks up code 
 
 ## [Unreleased]
 
+- fix(trust): a plan revision and `trust_reanchor` send the signed intent token minted for the plan being reanchored, and a reanchor or revoke for a session that holds no signed token sends nothing and says so, instead of a request ArmorIQ refuses (#574)
+
 ## [0.2.23] - 2026-11-24
 
 - fix(session): exiting Claude Code right after a turn with tool calls no longer prints "SessionEnd hook ... failed: Hook cancelled". SessionEnd used to wait for the intent token revoke and the audit upload, and Stop for the audit upload, both round trips to the backend; Claude Code cancels a SessionEnd hook after about 1.5 s. Both now start and the daemon finishes them after replying; audit rows stay in the WAL until an upload succeeds (#521)

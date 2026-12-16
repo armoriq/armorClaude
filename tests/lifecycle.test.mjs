@@ -393,7 +393,10 @@ test("SessionEnd invokes client.revoke when autoRevokeOnEnd is true", async () =
 
   const priorState = await loadRuntimeState(config.runtimeFile);
   upsertSession(priorState, "sess-trust-4", {
-    intentTokenRaw: JSON.stringify({ tokenId: "tok_to_revoke" }),
+    intentTokenRaw: JSON.stringify({
+      tokenId: "tok_to_revoke",
+      rawToken: { token: { signature: "sig_to_revoke" } },
+    }),
     expiresAt: Math.floor(Date.now() / 1000) + 3600,
   });
   await saveRuntimeState(config.runtimeFile, priorState);
