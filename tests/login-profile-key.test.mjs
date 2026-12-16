@@ -88,7 +88,6 @@ test("only the armorclaude profile for the backend armorClaude calls is used", (
   const local = withHome(home, () =>
     loadConfig({ ARMORIQ_ENV: "local", ARMORIQ_BACKEND_URL: "http://localhost:3000" })
   );
-  assert.equal(local.cryptoPolicyEnabled, false, "the default@localhost:3000 agent key is unused");
   assert.equal(local.orgId, "");
 
   const codexOnly = writeLoginProfiles(tempHome(), [

@@ -561,44 +561,6 @@ function formatDraftRevision({ original, revised, removedIds, note }) {
     .join("\n");
 }
 
-async function issueCryptoPolicyTokenForState(config, policyState) {
-  if (!config.cryptoPolicyEnabled) {
-    return { ok: true, note: "" };
-  }
-  try {
-    const { createCryptoPolicyService } = await import("./crypto-policy.mjs");
-    const cryptoService = createCryptoPolicyService(config);
-    await cryptoService.issuePolicyToken(policyState, {
-      userId: config.userId,
-      agentId: config.agentId,
-      contextId: config.contextId,
-    });
-    return { ok: true, note: " Crypto policy token issued." };
-  } catch (error) {
-    const message = error instanceof Error ? error.message : String(error);
-    return { ok: false, error: message };
-  }
-}
-
-async function clearCryptoPolicyToken(config) {
-  if (!config.cryptoPolicyEnabled) return;
-  try {
-    const { createCryptoPolicyService } = await import("./crypto-policy.mjs");
-    await createCryptoPolicyService(config).clearCache();
-  } catch {
-    // Clearing stale crypto cache is best-effort; local policy remains authoritative.
-  }
-}
-
-function isEmptyDefaultDenyPolicy(policy) {
-  const normalized = normalizePolicyIr(policy);
-  return normalized.defaults.decision === "deny" && normalized.statements.length === 0;
-}
-
-function canApplyFailClosedWhenCryptoFails(pending, proposedPolicy) {
-  return pending?.reason === "reset policy statements" && isEmptyDefaultDenyPolicy(proposedPolicy);
-}
-
 function nextPolicyId(policy) {
   const ids = normalizePolicyIr(policy)
     .statements.map((statement) => statement.id.match(/^policy(\d+)$/i))
@@ -1790,9 +1752,6 @@ function parseCommand(prompt) {
   if (lower === "view") return { cmd: "view" };
   if (lower === "reset") return { cmd: "reset" };
   if (lower === "export") return { cmd: "export" };
-  if (["rebind", "refresh-token", "repair-token"].includes(lower)) {
-    return { cmd: "rebind" };
-  }
 
   const defaultMatch = rest.match(/^default\s+(\S+)$/i);
   if (defaultMatch) {
@@ -1996,7 +1955,6 @@ function helpText() {
     '  /armorclaude:armor policy revise <draft-id> "remove <statement-id>"',
     "  /armorclaude:armor policy draft edit <draft-id> <json> — replace draft JSON after validation",
     "  /armorclaude:armor policy draft validate <json> — validate pasted policy JSON as a new draft",
-    "  /armorclaude:armor policy rebind                 — reissue crypto binding for current policy",
     "  /armorclaude:armor policy remove <rule-id>       — propose removing a rule",
     "  /armorclaude:armor policy reset                  — propose clearing all rules",
     "  /armorclaude:armor policy template <name...>     — apply one template, or merge several (most-restrictive)",
@@ -2202,18 +2160,6 @@ export async function handleArmorPolicyCommand(prompt, config) {
       return JSON.stringify(state, null, 2);
     }
 
-    case "rebind": {
-      if (!config.cryptoPolicyEnabled) {
-        return "Crypto policy binding is disabled for this setup.";
-      }
-      const state = await loadPolicyState(config.policyFile);
-      const result = await issueCryptoPolicyTokenForState(config, state);
-      if (!result.ok) {
-        return `Crypto policy rebind failed. Active policy was not changed. Reason: ${result.error}`;
-      }
-      return `Crypto policy rebound for policy v${state.version}.${result.note}`;
-    }
-
     case "default": {
       const state = await loadPolicyState(config.policyFile);
       const proposedPolicy = withDefaultDecision(state.policy, parsed.decision);
@@ -2402,24 +2348,6 @@ export async function handleArmorPolicyCommand(prompt, config) {
         ],
       };
       let profileNote = "";
-      let cryptoNote = "";
-      const cryptoResult = await issueCryptoPolicyTokenForState(config, nextState);
-      if (!cryptoResult.ok) {
-        if (canApplyFailClosedWhenCryptoFails(pending, proposedPolicy)) {
-          await savePolicyState(config.policyFile, nextState);
-          await clearPending(config);
-          await clearCryptoPolicyToken(config);
-          return [
-            `Policy updated to v${nextState.version}. ${pending.reason}`,
-            "Crypto policy token issuance failed, so the cached token was cleared.",
-            "Active policy is now empty default-deny; tool execution will fail closed until /armorclaude:armor policy rebind succeeds.",
-            `Reason: ${cryptoResult.error}`,
-          ].join("\n");
-        }
-        return `Policy update blocked: crypto policy token issuance failed, so the active policy was not changed. Reason: ${cryptoResult.error}`;
-      }
-      cryptoNote = cryptoResult.note;
-
       await savePolicyState(config.policyFile, nextState);
       if (parsed.saveAs) {
         const saved = await saveProfile(config, parsed.saveAs, "", nextState.policy);
@@ -2436,7 +2364,7 @@ export async function handleArmorPolicyCommand(prompt, config) {
           " dashboard's active policy over it.";
       }
 
-      return `Policy updated to v${nextState.version}. ${pending.reason}${profileNote}${cryptoNote}${dashboardNote}`;
+      return `Policy updated to v${nextState.version}. ${pending.reason}${profileNote}${dashboardNote}`;
     }
 
     case "cancel": {
@@ -2604,14 +2532,6 @@ async function replaceLocalPolicy(config, state, policy, updatedBy, reason) {
     policy,
     history: [...state.history, { version, updatedAt: now, updatedBy, reason, policy }],
   };
-  const cryptoResult = await issueCryptoPolicyTokenForState(config, nextState);
-  if (!cryptoResult.ok) {
-    return {
-      ok: false,
-      changed: false,
-      reason: `crypto token issuance failed: ${cryptoResult.error}`,
-    };
-  }
   await savePolicyState(config.policyFile, nextState);
   return { ok: true, changed: true, version };
 }
@@ -2666,8 +2586,6 @@ async function dropServerPolicy(config) {
     history: [...state.history, { version, updatedAt: now, updatedBy, reason, policy }],
   };
   await savePolicyState(config.policyFile, nextState);
-  const crypto = await issueCryptoPolicyTokenForState(config, nextState);
-  if (!crypto.ok) await clearCryptoPolicyToken(config);
   return { ok: true, changed: true, version, dropped: own ? "restored" : "dropped" };
 }
 

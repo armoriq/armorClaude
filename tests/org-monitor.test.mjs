@@ -188,7 +188,6 @@ test("an updated copy puts back the policy an older copy swapped for the Monitor
       200,
       { version: 1, policy: null, enforcementMode: "shadow" },
     ],
-    "POST /intent": () => [200, { token: "csrg-policy-token" }],
   });
   const { hook, dataDir } = await startHookSession(t, backend, { ARMORIQ_ORG_MODE: "" });
   await savePolicyState(path.join(dataDir, "policy.json"), {

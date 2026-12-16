@@ -57,12 +57,6 @@ Or use the short discard command:
 /armor no
 ```
 
-If ArmorClaude says the crypto policy token does not match the current policy, reissue the binding:
-
-```text
-/armor policy rebind
-```
-
 Save the current policy as a reusable profile:
 
 ```text

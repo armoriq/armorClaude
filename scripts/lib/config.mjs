@@ -79,8 +79,6 @@ export const REQUEST_CONFIG_KEYS = [
   "observabilityProduct",
   "usageSyncEnabled",
   "auditEnabled",
-  "csrgVerifyEnabled",
-  "cryptoPolicyEnabled",
   "signedOut",
   "orgMonitor",
   "orgMonitorNotices",
@@ -193,7 +191,6 @@ export function loadConfig(env = process.env) {
     armoriqEnv: activeEnv,
     backendEndpoint,
     csrgEndpoint,
-    verifyStepEndpoint: `${backendEndpoint}/iap/verify-step`,
 
     // ── Observability: ON by default (opt out via `disable_observability`
     //    plugin option / ARMORIQ_OBSERVABILITY_DISABLED). Additive + no-op
@@ -223,13 +220,6 @@ export function loadConfig(env = process.env) {
     autoReanchor: true,
     autoRevokeOnEnd: true,
     daemonEnabled: true,
-    // Off in production: the api.armoriq.io org policy blocks verify-step for
-    // gmail.com, so enabling it would block every tool.
-    csrgVerifyEnabled: localMock,
-    requireCsrgProofs: false,
-    // Crypto policy requires a caller-owned credential. The local-mock
-    // placeholder only satisfies the SDK constructor; it is not a real key.
-    cryptoPolicyEnabled: Boolean(apiKey),
     strictParamCheck: false, // advisory — LLM params are predictions
     policyUpdateEnabled: true,
     policyUpdateAllowList: ["*"],
@@ -281,7 +271,6 @@ export function localOnly(config) {
     auditEnabled: false,
     observabilityEnabled: false,
     usageSyncEnabled: false,
-    cryptoPolicyEnabled: false,
     signedOut: true,
     ...loginEnforcement("", false),
   };

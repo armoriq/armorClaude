@@ -26,7 +26,6 @@ function buildConfig(tmpDir, overrides) {
     backendEndpoint: NO_V2_POLICY_BACKEND,
     csrgEndpoint: "http://127.0.0.1:9",
     apiKey: "ak_test_12345678",
-    verifyStepEndpoint: "",
     validitySeconds: 60,
     timeoutMs: 2000,
     maxRetries: 0,
@@ -35,9 +34,6 @@ function buildConfig(tmpDir, overrides) {
     userId: "test-user",
     agentId: "test-agent",
     intentRequired: true,
-    requireCsrgProofs: false,
-    csrgVerifyEnabled: false,
-    cryptoPolicyEnabled: false,
     auditEnabled: false,
     planningEnabled: false,
     sanitize: { maxChars: 2000, maxDepth: 4, maxKeys: 50, maxItems: 50 },
@@ -89,54 +85,6 @@ function assertDenied(output, reason) {
   assert.equal(output?.hookSpecificOutput?.permissionDecision, "deny", JSON.stringify(output));
   assert.match(output.hookSpecificOutput.permissionDecisionReason, reason);
 }
-
-test("with a confirmed policy, a missing CSRG proof still denies the tool", async () => {
-  const config = await confirmedPolicySession(
-    {
-      requireCsrgProofs: true,
-      csrgVerifyEnabled: true,
-      verifyStepEndpoint: "http://127.0.0.1:9/iap/verify-step",
-    },
-    { intentTokenRaw: JSON.stringify({ jwtToken: "jwt", plan: PLAN }) }
-  );
-  assertDenied(await handlePreToolUse(BASH, config), /CSRG/);
-});
-
-test("with a confirmed policy, a malformed CSRG proof header still denies the tool", async () => {
-  const config = await confirmedPolicySession(
-    {},
-    { intentTokenRaw: JSON.stringify({ jwtToken: "jwt", plan: PLAN }) }
-  );
-  const output = await handlePreToolUse(
-    { ...BASH, csrg_path: "/steps/[0]/action", csrg_proof: "{not-json}", csrg_value_digest: "abc" },
-    config
-  );
-  assertDenied(output, /invalid json/i);
-});
-
-test("with a confirmed policy, a failed verify-step still denies the tool", async () => {
-  const token = {
-    jwtToken: "jwt",
-    plan: PLAN,
-    step_proofs: [{ path: "/steps/[0]/action", proof: [{ position: "left", sibling_hash: "s0" }] }],
-  };
-  const config = await confirmedPolicySession(
-    { csrgVerifyEnabled: true, verifyStepEndpoint: "http://127.0.0.1:9/iap/verify-step" },
-    { intentTokenRaw: JSON.stringify(token) }
-  );
-  const originalFetch = globalThis.fetch;
-  globalThis.fetch = async () => {
-    throw new Error("verify-step unreachable");
-  };
-  try {
-    assertDenied(
-      await handlePreToolUse(BASH, config),
-      /verify-step failed: verify-step unreachable/
-    );
-  } finally {
-    globalThis.fetch = originalFetch;
-  }
-});
 
 test("with a confirmed policy, an expired token whose refresh fails still denies the tool", async () => {
   const config = await confirmedPolicySession(
