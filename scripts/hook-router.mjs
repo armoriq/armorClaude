@@ -4,7 +4,8 @@ import { DaemonHandlerError, dispatchViaDaemon } from "./lib/daemon-client.mjs";
 import { appendDaemonLog } from "./lib/daemon-log.mjs";
 import { ensurePrivateDirSync } from "./lib/fs-store.mjs";
 import { launchLiveUsage, trackUsageSession } from "./lib/usage-sync-launch.mjs";
-import { sessionOutput } from "./lib/relogin.mjs";
+import { sessionOutput, withReloginNotice } from "./lib/relogin.mjs";
+import { launchReach } from "./lib/reach.mjs";
 
 async function readStdin() {
   const chunks = [];
@@ -51,7 +52,12 @@ function logDaemonFallback(event, err, config) {
 
 async function dispatchInDaemon(event, input, config) {
   try {
-    const output = await dispatchViaDaemon({ event, input, config });
+    const output = await withReloginNotice(
+      event,
+      input,
+      config,
+      await dispatchViaDaemon({ event, input, config })
+    );
     if (output) emitJson(output);
     return true;
   } catch (err) {
@@ -83,6 +89,7 @@ async function main() {
   hookEvent = event;
   debugLog(config, `hook=${event}`);
   await trackUsageSession(event, input, config);
+  launchReach(event, input, config);
 
   if (config.daemonEnabled && (await dispatchInDaemon(event, input, config))) return;
 
@@ -93,8 +100,12 @@ async function main() {
   const engine = await import("./lib/engine.mjs");
   const { observeHook, obsFlush } = await import("./lib/observability.mjs");
   const handler = engine[HANDLERS[event]];
-  const output = await sessionOutput(event, input, config, await handler(input, config));
-
+  const output = await withReloginNotice(
+    event,
+    input,
+    config,
+    await sessionOutput(event, input, config, await handler(input, config))
+  );
   if (output) {
     emitJson(output);
   }

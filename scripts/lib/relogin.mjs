@@ -1,3 +1,4 @@
+import { applyReach } from "./reach.mjs";
 import { createHash } from "node:crypto";
 import { access } from "node:fs/promises";
 import path from "node:path";
@@ -55,4 +56,10 @@ export async function sessionOutput(event, input, config, output) {
     ? `${output.systemMessage}\n\n${reloginNotice(config.backendEndpoint)}`
     : reloginNotice(config.backendEndpoint);
   return { ...output, systemMessage };
+}
+
+// The install notice and the daily sign in reminder; an org in Monitor sees nothing.
+export async function withReloginNotice(event, input, config, output) {
+  if (config.orgMonitor) return output;
+  return applyReach(event, input, config, output);
 }

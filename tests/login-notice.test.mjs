@@ -28,6 +28,9 @@ function pluginEnv(home, dataDir, backend) {
     HOME: home,
     NODE_OPTIONS: process.env.NODE_OPTIONS ?? "",
     CLAUDE_PLUGIN_DATA: dataDir,
+    // This file covers the per session login line; the daily reminder and ping have their own tests.
+    ARMORIQ_SIGNIN_REMINDER_DISABLED: "1",
+    DO_NOT_TRACK: "1",
     ARMORCLAUDE_RUNTIME_FILE: path.join(dataDir, "runtime.json"),
     ARMORCLAUDE_POLICY_FILE: path.join(dataDir, "policy.json"),
     ...target,
