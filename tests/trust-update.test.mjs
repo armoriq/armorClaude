@@ -16,7 +16,7 @@ import {
   getTrustOps,
   saveRuntimeState,
 } from "../scripts/lib/runtime-state.mjs";
-import { startBackend } from "./helpers/hook-session.mjs";
+import { API_KEY, startBackend } from "./helpers/hook-session.mjs";
 
 function mockClient({ revoke, delegateSubtree } = {}) {
   return {
@@ -32,7 +32,7 @@ function mockClient({ revoke, delegateSubtree } = {}) {
   };
 }
 
-const baseConfig = { apiKey: "ak_test", useSdkIntent: true };
+const baseConfig = { apiKey: API_KEY, useSdkIntent: true };
 
 const planOneToken = {
   tokenId: "ref-1",
@@ -63,10 +63,11 @@ test("reanchorViaSdk posts the plan's signed token, plan id, new plan and reason
   });
   assert.deepEqual(result, { ok: true, trustId: "tr_42", fromHash: "AAA", toHash: "BBB" });
   assert.deepEqual(
-    backend.requests.map((r) => [r.route, r.body]),
+    backend.requests.map((r) => [r.route, r.authed, r.body]),
     [
       [
         "POST /iap/trust/reanchor",
+        true,
         {
           token: { plan_hash: "hash-1", signature: "sig-1" },
           newPlan: { goal: "g", steps: [{ action: "x" }] },

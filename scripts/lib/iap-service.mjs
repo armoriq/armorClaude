@@ -64,12 +64,12 @@ export async function reanchorViaSdk({ config, intentToken, updatedPlan, reason 
       `${config.backendEndpoint}/iap/trust/reanchor`,
       { token, newPlan: updatedPlan, reason, planId: intentToken.planId },
       buildAuthHeaders(config),
-      config.timeoutMs
+      config.timeoutMs || 8000
     );
     if (!response.ok) {
       return {
         ok: false,
-        error: response.data?.message || response.text || `HTTP ${response.status}`,
+        error: response.data?.message || `HTTP ${response.status}`,
         status: response.status,
         body: response.data,
       };

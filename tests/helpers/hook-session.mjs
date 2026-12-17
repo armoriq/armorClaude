@@ -37,6 +37,8 @@ export async function startBackend(routes = {}) {
         body,
         client: req.headers["x-armoriq-client"],
         monitorAware: req.headers["x-armoriq-monitor-aware"],
+        authed:
+          req.headers.authorization === `Bearer ${API_KEY}` && req.headers["x-api-key"] === API_KEY,
       });
       if (route === "POST /iap/audit/batch") {
         auditRows.push(...body.rows);

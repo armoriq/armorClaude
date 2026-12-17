@@ -1753,7 +1753,7 @@ export async function handleSessionEnd(input, config) {
         .then((result) =>
           debugLog(
             config,
-            `[trust] session-end revoke ${result.ok ? "ok" : "failed"} trustId=${result.trustId || "n/a"}`
+            `[trust] session-end revoke ${result.ok ? "ok" : `failed: ${result.error}`} trustId=${result.trustId || "n/a"}`
           )
         )
         .catch(() => undefined);
