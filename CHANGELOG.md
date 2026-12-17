@@ -4,6 +4,8 @@ Changes to the ArmorClaude plugin, newest first. A stable install picks up code 
 
 ## [Unreleased]
 
+- fix(trust): a plan revision and `trust_reanchor` send the signed intent token minted for the plan being reanchored, and a reanchor or revoke for a session that holds no signed token sends nothing and says so, instead of a request ArmorIQ refuses (#574)
+
 ## [0.2.25] - 2026-12-16
 
 - fix(policy): stop calling CSRG /intent when a crypto policy changes, and remove the verify-step and proof headers (#573)

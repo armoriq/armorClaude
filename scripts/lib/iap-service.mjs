@@ -40,69 +40,65 @@ export function createIapService(config) {
   };
 }
 
-// getClient is injected to avoid a circular import with intent.mjs.
-export async function reanchorViaSdk({ getClient, config, intentToken, updatedPlan, reason }) {
+const NO_PLAN_TOKEN =
+  "this session holds no signed intent token for the plan, so ArmorIQ cannot change it; register a new plan";
+
+function planToken(intentToken) {
+  const token = intentToken?.rawToken?.token;
+  return typeof token?.signature === "string" && token.signature ? token : null;
+}
+
+export async function reanchorViaSdk({ config, intentToken, updatedPlan, reason }) {
   if (!intentToken || !updatedPlan) {
     return { ok: false, error: "missing intentToken or updatedPlan" };
   }
   if (!config?.apiKey || !config?.useSdkIntent) {
     return { ok: false, error: "sdk-disabled" };
   }
+  const token = planToken(intentToken);
+  if (!token) {
+    return { ok: false, error: NO_PLAN_TOKEN };
+  }
   try {
-    const client = getClient(config);
-    if (typeof client?.reanchor !== "function") {
-      return { ok: false, error: "client.reanchor not available" };
+    const response = await postJson(
+      `${config.backendEndpoint}/iap/trust/reanchor`,
+      { token, newPlan: updatedPlan, reason, planId: intentToken.planId },
+      buildAuthHeaders(config),
+      config.timeoutMs || 8000
+    );
+    if (!response.ok) {
+      return {
+        ok: false,
+        error: response.data?.message || `HTTP ${response.status}`,
+        status: response.status,
+        body: response.data,
+      };
     }
-    const result = await client.reanchor(intentToken, updatedPlan, reason);
     return {
       ok: true,
-      trustId: result?.trustId,
-      fromHash: result?.delta?.payload?.from_hash,
-      toHash: result?.delta?.payload?.to_hash,
+      trustId: response.data?.trustId,
+      fromHash: response.data?.delta?.payload?.from_hash,
+      toHash: response.data?.delta?.payload?.to_hash,
     };
   } catch (err) {
-    return {
-      ok: false,
-      error: err?.message || String(err),
-      status: err?.response?.status,
-      body: err?.response?.data,
-    };
+    return { ok: false, error: err?.message || String(err) };
   }
 }
 
-export async function revokeViaSdk({
-  getClient,
-  config,
-  intentToken,
-  planId,
-  tokenId,
-  reason,
-  cascade,
-}) {
+export async function revokeViaSdk({ getClient, config, intentToken, reason, cascade }) {
   if (!config?.apiKey || !config?.useSdkIntent) {
     return { ok: false, error: "sdk-disabled" };
+  }
+  if (!planToken(intentToken)) {
+    return { ok: false, error: NO_PLAN_TOKEN };
   }
   try {
     const client = getClient(config);
     if (typeof client?.revoke !== "function") {
       return { ok: false, error: "client.revoke not available" };
     }
-    const token = intentToken ?? {
-      tokenId: tokenId,
-      token_id: tokenId,
-      planHash: undefined,
-      signature: tokenId || planId || "unknown",
-      issuedAt: 0,
-      expiresAt: 0,
-      policy: {},
-      compositeIdentity: "",
-      stepProofs: [],
-      totalSteps: 0,
-      rawToken: { token: { token_id: tokenId, planId } },
-    };
-    const result = await client.revoke(token, reason || "armorclaude", {
+    const result = await client.revoke(intentToken, reason || "armorclaude", {
       cascade: !!cascade,
-      planId,
     });
     return {
       ok: true,
