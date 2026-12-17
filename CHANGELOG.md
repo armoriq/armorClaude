@@ -4,6 +4,16 @@ Changes to the ArmorClaude plugin, newest first. A stable install picks up code 
 
 ## [Unreleased]
 
+## [0.2.25] - 2026-12-16
+
+- fix(policy): stop calling CSRG /intent when a crypto policy changes, and remove the verify-step and proof headers (#573)
+- feat(policy): the built-in policy templates forbid `.env` reads and `curl`, with the wrapper, `eval` and `if`/`while`/`until` bypasses closed (#572)
+- ci: the back-merge job no longer runs the fetch that broke it (#570)
+
+## [0.2.24] - 2026-11-30
+
+- Workspace v2 folder rules now cover direct file reads and shell calls that name a file path (#565).
+
 ## [0.2.23] - 2026-11-24
 
 - fix(session): exiting Claude Code right after a turn with tool calls no longer prints "SessionEnd hook ... failed: Hook cancelled". SessionEnd used to wait for the intent token revoke and the audit upload, and Stop for the audit upload, both round trips to the backend; Claude Code cancels a SessionEnd hook after about 1.5 s. Both now start and the daemon finishes them after replying; audit rows stay in the WAL until an upload succeeds (#521)

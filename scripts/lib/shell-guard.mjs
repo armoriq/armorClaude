@@ -162,25 +162,6 @@ function resolveWord(word, base) {
   return SPECIAL.test(expanded) ? null : absoluteOf(expanded, base);
 }
 
-function globRegex(pattern) {
-  let source = "";
-  for (let i = 0; i < pattern.length; i++) {
-    const c = pattern[i];
-    const close = c === "[" ? pattern.indexOf("]", i + 2) : -1;
-    if (pattern[i - 1] === "/" && (c === "*" || c === "?" || close !== -1)) source += "(?!\\.)";
-    if (c === "*") source += "[^/]*";
-    else if (c === "?") source += "[^/]";
-    else if (close !== -1) {
-      source += `[${pattern
-        .slice(i + 1, close)
-        .replace(/^!/, "^")
-        .replace(/\\/g, "\\\\")}]`;
-      i = close;
-    } else source += c.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-  }
-  return new RegExp(`^${source}$`);
-}
-
 function lineage(target) {
   const chain = [target];
   while (path.dirname(chain.at(-1)) !== chain.at(-1)) chain.push(path.dirname(chain.at(-1)));
@@ -199,8 +180,10 @@ function patternHits(expanded, base, resolvedProtected, wholeTree) {
       (p) => p !== dir && isUnder(p, dir) && path.relative(dir, p).startsWith(head)
     );
   }
-  const regex = globRegex(path.join(dir, expanded.slice(slash + 1)));
-  return resolvedProtected.some((p) => (wholeTree ? lineage(p) : [p]).some((c) => regex.test(c)));
+  const pattern = path.join(dir, expanded.slice(slash + 1));
+  return resolvedProtected.some((p) =>
+    (wholeTree ? lineage(p) : [p]).some((c) => path.matchesGlob(c, pattern))
+  );
 }
 
 function changeDir([, ...args], base) {
