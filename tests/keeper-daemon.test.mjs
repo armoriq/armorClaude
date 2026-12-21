@@ -1,10 +1,10 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
-import { readFileSync } from "node:fs";
+import { readFileSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { updateRuntimeLocked } from "../scripts/lib/runtime-state.mjs";
-import { startBackend, startHookSession, waitFor } from "./helpers/hook-session.mjs";
+import { csrgToken, startBackend, startHookSession, waitFor } from "./helpers/hook-session.mjs";
 
 const PLAN = { goal: "list files", steps: [{ action: "Bash", mcp: "claude-code" }] };
 
@@ -51,4 +51,55 @@ test("the daemon's keeper mints a session a hook marked pending, and writes the 
   assert.equal(session().keeper.state.kind, "active");
   assert.deepEqual(session().allowedActions, ["bash"]);
   assert.ok(Number.isFinite(session().expiresAt));
+});
+
+// regression: #586
+test("a second plan is re-anchored by the keeper with the session's token, and SessionEnd's revoke goes through the daemon", async (t) => {
+  const planId = randomUUID();
+  const backend = await startBackend({
+    "POST /v1/tokens": () => csrgToken(planId, "jwt-session"),
+    "POST /v1/trust/reanchor": () => [200, { trustId: "trust-1", delta: "d", plan_hash: "h2" }],
+    "POST /v1/trust/revoke": () => [200, { trustId: "trust-2", delta: "d" }],
+  });
+  const { dataDir, sessionId, hook, tokenReady } = await startHookSession(t, backend);
+  const runtimeFile = path.join(dataDir, "runtime.json");
+  const session = () => JSON.parse(readFileSync(runtimeFile, "utf8")).sessions[sessionId];
+  const bash = { hook_event_name: "PreToolUse", tool_name: "Bash", tool_input: { command: "ls" } };
+
+  await hook(bash);
+  await tokenReady();
+  const revised = {
+    goal: "list and count",
+    steps: [
+      { action: "Bash", mcp: "claude-code" },
+      { action: "Read", mcp: "claude-code" },
+    ],
+  };
+  writeFileSync(
+    path.join(dataDir, `pending-plan.${sessionId}.json`),
+    JSON.stringify({ sessionId, plan: revised, tokenRaw: "", allowedActions: ["bash", "read"] })
+  );
+  await hook(bash);
+  await waitFor(
+    () => backend.requests.some((r) => r.route === "POST /v1/trust/reanchor"),
+    15_000,
+    "the keeper's re-anchor"
+  );
+  await waitFor(() => session()?.keeper?.state?.kind === "active", 15_000, "the re-anchored token");
+
+  const [reanchor] = backend.requests.filter((r) => r.route === "POST /v1/trust/reanchor");
+  assert.equal(reanchor.body.token, "jwt-session");
+  assert.deepEqual(reanchor.body.newPlan, revised);
+  assert.deepEqual(session().plan, revised);
+  assert.equal(JSON.parse(session().intentTokenRaw).jwtToken, "jwt-session");
+
+  await hook({ hook_event_name: "SessionEnd", reason: "prompt_input_exit" });
+  await waitFor(
+    () => backend.requests.some((r) => r.route === "POST /v1/trust/revoke"),
+    15_000,
+    "the daemon's revoke"
+  );
+  const [revoke] = backend.requests.filter((r) => r.route === "POST /v1/trust/revoke");
+  assert.equal(revoke.body.token, "jwt-session");
+  assert.match(revoke.transport, /^sdk\//);
 });

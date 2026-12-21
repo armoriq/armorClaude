@@ -12,12 +12,10 @@ import {
   handlePostToolUseFailure,
   handlePreToolUse,
 } from "../scripts/lib/engine.mjs";
-import { writeFile } from "node:fs/promises";
 import {
   upsertSession,
   loadRuntimeState,
   saveRuntimeState,
-  getTrustOps,
 } from "../scripts/lib/runtime-state.mjs";
 import { savePolicyState } from "../scripts/lib/policy.mjs";
 import { loginTag } from "../scripts/lib/audit-wal.mjs";
@@ -258,161 +256,6 @@ test("handlePostToolUseFailure logs failed status", async () => {
   const [row] = queuedRows(config);
   assert.equal(row.status, "failed");
   assert.equal(row.error_message, "Command failed with exit code 1");
-});
-
-test("PreToolUse appends ReAnchor trust op when pending plan differs from cached", async () => {
-  const tmp = await mkdtemp(path.join(os.tmpdir(), "armorclaude-trust-"));
-  // useSdkIntent stays false so the wrapper short-circuits with ok=false.
-  // We're verifying the *integration* — that engine.mjs detected the plan
-  // delta, called reanchorViaSdk, and recorded the op (with ok:false because
-  // the SDK wasn't enabled). That's the exact contract for an audit trail.
-  const config = buildConfig(tmp, { autoReanchor: true, useSdkIntent: false });
-
-  // Seed prior session with a plan + token.
-  const priorState = await loadRuntimeState(config.runtimeFile);
-  upsertSession(priorState, "sess-trust-1", {
-    intentTokenRaw: JSON.stringify({ tokenId: "tok_abc", plan: { steps: [] } }),
-    plan: { goal: "g", steps: [{ action: "echo" }] },
-    expiresAt: Math.floor(Date.now() / 1000) + 3600,
-  });
-  await saveRuntimeState(config.runtimeFile, priorState);
-
-  // Stage a new (different) plan via pending-plan.json — same shape the
-  // register_intent_plan MCP tool writes.
-  await writeFile(
-    path.join(tmp, "pending-plan.json"),
-    JSON.stringify({
-      plan: { goal: "g2", steps: [{ action: "echo" }, { action: "add_step" }] },
-      tokenRaw: JSON.stringify({ tokenId: "tok_new", plan: { steps: [] } }),
-      allowedActions: ["echo", "add_step"],
-      expiresAt: Math.floor(Date.now() / 1000) + 3600,
-    })
-  );
-
-  await handlePreToolUse(
-    {
-      hook_event_name: "PreToolUse",
-      session_id: "sess-trust-1",
-      tool_name: "echo",
-      tool_input: { text: "hi" },
-    },
-    config
-  );
-
-  const state = await loadRuntimeState(config.runtimeFile);
-  const ops = getTrustOps(state, "sess-trust-1");
-  assert.equal(ops.length, 1, "expected exactly one trust op (ReAnchor)");
-  assert.equal(ops[0].operation, "ReAnchor");
-  assert.ok(ops[0].fromHash, "fromHash should be present");
-  assert.ok(ops[0].toHash, "toHash should be present");
-  assert.notEqual(ops[0].fromHash, ops[0].toHash, "hashes must differ for plan delta");
-  assert.equal(ops[0].ok, false, "ok=false because useSdkIntent disabled");
-});
-
-test("PreToolUse does NOT record ReAnchor when pending plan matches cached", async () => {
-  const tmp = await mkdtemp(path.join(os.tmpdir(), "armorclaude-trust-nodrift-"));
-  const config = buildConfig(tmp, { autoReanchor: true, useSdkIntent: false });
-
-  const samePlan = { goal: "g", steps: [{ action: "echo" }] };
-  const priorState = await loadRuntimeState(config.runtimeFile);
-  upsertSession(priorState, "sess-trust-2", {
-    intentTokenRaw: JSON.stringify({ tokenId: "tok_abc", plan: samePlan }),
-    plan: samePlan,
-    expiresAt: Math.floor(Date.now() / 1000) + 3600,
-  });
-  await saveRuntimeState(config.runtimeFile, priorState);
-
-  await writeFile(
-    path.join(tmp, "pending-plan.json"),
-    JSON.stringify({
-      plan: samePlan,
-      tokenRaw: JSON.stringify({ tokenId: "tok_same" }),
-      allowedActions: ["echo"],
-      expiresAt: Math.floor(Date.now() / 1000) + 3600,
-    })
-  );
-
-  await handlePreToolUse(
-    {
-      hook_event_name: "PreToolUse",
-      session_id: "sess-trust-2",
-      tool_name: "echo",
-      tool_input: {},
-    },
-    config
-  );
-
-  const state = await loadRuntimeState(config.runtimeFile);
-  const ops = getTrustOps(state, "sess-trust-2");
-  assert.equal(ops.length, 0, "no plan delta, no trust op");
-});
-
-// Removed 2026-05-13: the autoReanchor flag is gone (always-on). Setting it
-// to false used to skip the reanchor call; now there is no opt-out. The
-// always-on path is already covered by the "PreToolUse triggers auto-reanchor"
-// test above.
-
-test("SessionEnd invokes client.revoke when autoRevokeOnEnd is true", async () => {
-  // We inject a stub directly into the SDK client cache so the test is
-  // independent of the installed @armoriq/sdk version. The wrapper resolves
-  // `getSdkClient(config)` which reads from this cache — pre-populating it
-  // means our stub is called instead of constructing a real ArmorIQClient.
-  const tmp = await mkdtemp(path.join(os.tmpdir(), "armorclaude-trust-revoke-"));
-  const config = buildConfig(tmp, {
-    autoRevokeOnEnd: true,
-    useSdkIntent: true,
-    apiKey: "ak_test_revoke",
-    userId: "test-user-revoke", // unique to dodge cache collisions
-    auditEnabled: false,
-  });
-
-  const priorState = await loadRuntimeState(config.runtimeFile);
-  upsertSession(priorState, "sess-trust-4", {
-    intentTokenRaw: JSON.stringify({ tokenId: "tok_to_revoke" }),
-    expiresAt: Math.floor(Date.now() / 1000) + 3600,
-  });
-  await saveRuntimeState(config.runtimeFile, priorState);
-
-  const calls = [];
-  let releaseRevoke;
-  const revokeAnswered = new Promise((resolve) => (releaseRevoke = resolve));
-  const intentMod = await import("../scripts/lib/intent.mjs");
-  // Pre-warm the SDK client cache by calling getSdkClient once and replacing
-  // its revoke implementation. Since getSdkClient caches by a config-derived
-  // key, subsequent lookups inside the wrapper return the same instance.
-  const client = intentMod.getSdkClient(config);
-  const originalRevoke = client.revoke;
-  client.revoke = async (token, reason) => {
-    calls.push({ tokenId: token?.tokenId || token?.token_id, reason });
-    await revokeAnswered;
-    return { trustId: "tr_e2e_revoke" };
-  };
-
-  try {
-    // regression: #521
-    const ended = handleSessionEnd(
-      { hook_event_name: "SessionEnd", session_id: "sess-trust-4" },
-      config
-    ).then(() => "returned");
-    const hung = new Promise((resolve) =>
-      setTimeout(resolve, 5_000, "still waiting on the revoke").unref()
-    );
-    assert.equal(await Promise.race([ended, hung]), "returned");
-    const after = await loadRuntimeState(config.runtimeFile);
-    assert.equal(
-      after.sessions?.["sess-trust-4"],
-      undefined,
-      "SessionEnd returns while the revoke is still in flight"
-    );
-  } finally {
-    releaseRevoke();
-    if (originalRevoke) client.revoke = originalRevoke;
-    else delete client.revoke;
-  }
-
-  assert.equal(calls.length, 1, "client.revoke should fire exactly once on SessionEnd");
-  assert.equal(calls[0].tokenId, "tok_to_revoke");
-  assert.match(calls[0].reason, /session-ended/);
 });
 
 test("SessionEnd does NOT call client.revoke when autoRevokeOnEnd is false", async () => {
