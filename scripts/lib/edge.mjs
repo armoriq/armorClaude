@@ -5,7 +5,7 @@ let pluginModule;
 
 /** SDK 1.1's plugin module. It loads single SDK files, so a hook process loads no OpenTelemetry. */
 export function plugin() {
-  pluginModule ??= require("@armoriq/sdk-next/plugin");
+  pluginModule ??= require("@armoriq/sdk/plugin");
   return pluginModule;
 }
 
