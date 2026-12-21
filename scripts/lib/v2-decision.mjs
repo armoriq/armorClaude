@@ -2,10 +2,9 @@ import { realpathSync } from "node:fs";
 import path from "node:path";
 import { homedir } from "node:os";
 import { shellPathOperands } from "./shell-guard.mjs";
-import { isPlainObject, normalizeToolName, sha256Hex } from "./common.mjs";
-import { enforceCall } from "./backend-client.mjs";
-import { getSdkClient } from "./intent.mjs";
+import { isPlainObject, normalizeToolName } from "./common.mjs";
 import { edgeFor, plugin } from "./edge.mjs";
+import { runtimeSessionStore } from "./session-store.mjs";
 import { parseToolIdentity } from "./tool-registry.mjs";
 import { loginCommand, statusCommand } from "./config.mjs";
 import {
@@ -362,104 +361,52 @@ function block(reason) {
   return { allowed: false, action: "block", reason };
 }
 
-function signedToken(intentTokenRaw) {
-  try {
-    const token = JSON.parse(intentTokenRaw);
-    return { jwt_token: token.jwtToken, plan_id: token.planId ?? token.rawToken?.plan_id };
-  } catch {
-    return null;
-  }
-}
-
-export async function resolveV2Hold(
-  config,
-  { intentTokenRaw, toolName, toolArgs, session, policyName }
-) {
+/**
+ * One check through the proxy for a call the policy holds. ArmorIQ files the approval request
+ * itself, and the SDK remembers it per call, so a retry spends that approval instead of filing a
+ * second one. With no token yet the call is held with a retry, never waiting on the mint.
+ */
+export async function resolveV2Hold(config, { sessionId, toolName, toolArgs, policyName }) {
   const policy = policyName ? ` "${policyName}"` : "";
-  const intentToken = intentTokenRaw ? signedToken(intentTokenRaw) : null;
-  if (!intentToken?.plan_id) {
-    return {
-      action: "hold",
-      reason: `ArmorIQ policy${policy} holds ${toolName} for approval, but this session has no intent plan to attach the request to. Call register_intent_plan, then retry.`,
-    };
-  }
+  const edge = edgeFor(config, { inProcessHook: true });
+  if (edge.kind !== "ready") return { action: "block", reason: signedOutReason(config) };
   const { tool, mcpServer } = v2Call(toolName);
-  const args = isPlainObject(toolArgs) ? toolArgs : {};
-  const domain = mcpServer ?? config.mcpName;
-  const res = await enforceCall(config, {
-    tool,
-    mcp: domain,
-    arguments: args,
-    intent_token: intentToken,
-    agent_id: config.agentId,
-    user_email: config.userEmail || undefined,
-  });
-  const verdict = isPlainObject(res.data) ? res.data : {};
-  if (!res.ok) {
+  let answer;
+  try {
+    answer = await plugin().checkHeldCall(edge, runtimeSessionStore(config), sessionId, {
+      mcp: mcpServer ?? config.mcpName,
+      tool,
+      arguments: isPlainObject(toolArgs) ? toolArgs : {},
+      userEmail: config.userEmail || undefined,
+      agentId: config.agentId,
+    });
+  } catch (err) {
+    noteOutcome(config, err);
     return {
       action: "block",
-      reason: `ArmorIQ enforce failed for ${toolName} (HTTP ${res.status})`,
+      reason: `ArmorIQ check failed for ${toolName}: ${err?.message ?? err}`,
     };
   }
-  if (verdict.allowed === true) {
-    if (verdict.reason === "approved_delegation")
-      forgetDelegation(session, intentToken, domain, tool, args);
-    return { action: "allow", reason: verdict.reason || "allowed" };
+  if (answer.kind === "allow") return { action: "allow", reason: "allowed" };
+  if (answer.kind === "block") return { action: "block", reason: answer.reason || "blocked" };
+  if (answer.kind === "no_token") {
+    return {
+      action: "hold",
+      reason: `ArmorIQ policy${policy} holds ${toolName} for approval. The approval request is filed once this plan's token is ready, in a few seconds; retry the same call then.`,
+    };
   }
-  if (verdict.enforcementAction !== "hold") {
-    return { action: "block", reason: verdict.message || verdict.reason || "blocked" };
+  if (answer.kind === "retry_later") {
+    return {
+      action: "hold",
+      reason: `ArmorIQ policy${policy} holds ${toolName} for approval, and ArmorIQ asked to wait ${Math.ceil(answer.retryAfterMs / 1000)} s; retry the same call then.`,
+    };
   }
-  const filed = await fileDelegation(config, {
-    session,
-    intentToken,
-    tool,
-    domain,
-    args,
-    reason: verdict.reason,
-  });
   return {
     action: "hold",
     reason:
-      `ArmorIQ policy${policy} holds ${toolName} for approval (${verdict.reason}). ` +
-      (filed.delegationId
-        ? `Approval request ${filed.delegationId} is waiting for another member; retry after it is approved.`
-        : `The approval request could not be filed: ${filed.error}.`),
+      `ArmorIQ policy${policy} holds ${toolName} for approval (${answer.reason ?? "hold"}). ` +
+      (answer.delegationId
+        ? `Approval request ${answer.delegationId} is waiting for another member; retry after it is approved.`
+        : "ArmorIQ did not file an approval request."),
   };
-}
-
-function callShape(intentToken, domain, tool, args) {
-  return sha256Hex(JSON.stringify([intentToken.plan_id, domain, tool, args]));
-}
-
-function forgetDelegation(session, intentToken, domain, tool, args) {
-  if (!isPlainObject(session.v2Delegations)) return;
-  const rest = { ...session.v2Delegations };
-  delete rest[callShape(intentToken, domain, tool, args)];
-  session.v2Delegations = rest;
-}
-
-async function fileDelegation(config, { session, intentToken, tool, domain, args, reason }) {
-  const shape = callShape(intentToken, domain, tool, args);
-  const filed = isPlainObject(session.v2Delegations) ? session.v2Delegations : {};
-  if (filed[shape]) return { delegationId: filed[shape] };
-  if (!config.userEmail) return { error: "the signed-in profile has no email" };
-  try {
-    const client = getSdkClient(config);
-    const role = await client.resolveUserRole(config.userEmail).catch(() => null);
-    const result = await client.createDelegationRequest({
-      tool,
-      action: "execute",
-      arguments: args,
-      requesterEmail: config.userEmail,
-      requesterRole: role?.role || "agent_user",
-      requesterLimit: role?.limit ?? 0,
-      domain,
-      planId: intentToken.plan_id,
-      reason,
-    });
-    session.v2Delegations = { ...filed, [shape]: result.delegationId };
-    return { delegationId: result.delegationId };
-  } catch (error) {
-    return { error: error instanceof Error ? error.message : String(error) };
-  }
 }
