@@ -10,6 +10,7 @@ import { daemonSocketPath, prepareDaemonSocketDir } from "./lib/daemon-socket.mj
 import { seedBuiltinProfiles } from "./lib/policy-profiles.mjs";
 import { LOGIN_TAG, createAuditWal, loginTag } from "./lib/audit-wal.mjs";
 import { edgeFor, plugin } from "./lib/edge.mjs";
+import { noteOutcome } from "./lib/backend-posture.mjs";
 import { ensurePrivateDirSync, writePrivateFileSync } from "./lib/fs-store.mjs";
 import { appendDaemonLog, capDaemonLog, daemonLogPath } from "./lib/daemon-log.mjs";
 import {
@@ -185,6 +186,7 @@ async function shipLogin(cfg, reason) {
   try {
     while ((await queue.drainOnce()).status === "sent");
   } catch (err) {
+    noteOutcome(cfg, err);
     if (config.debug)
       process.stderr.write(
         `[daemon] audit flush failed reason=${reason} err=${err?.message ?? err}\n`
@@ -221,7 +223,14 @@ async function revalidateBundles() {
     if (edge?.kind !== "ready") continue;
     const store = plugin().bundleStore(edge, cfg.dataDir);
     const agents = [cfg.policyAgentId, cfg.legacyPolicyAgentId].filter(Boolean);
-    await Promise.all(agents.map((agent) => store.revalidate(agent, "background").catch(() => {})));
+    await Promise.all(
+      agents.map((agent) =>
+        store.revalidate(agent, "background").then(
+          () => noteOutcome(cfg, { status: 200 }),
+          (err) => noteOutcome(cfg, err)
+        )
+      )
+    );
   }
 }
 setInterval(() => void revalidateBundles(), BUNDLE_REVALIDATE_MS).unref();
