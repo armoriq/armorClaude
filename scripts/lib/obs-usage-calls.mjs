@@ -2,11 +2,10 @@ import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { readdir, readFile, rm, stat } from "node:fs/promises";
 import path from "node:path";
-import armoriqSdk from "@armoriq/sdk";
+import { sessionUsageCalls } from "./claude-transcripts.mjs";
 import { ensurePrivateDir, writePrivateFile } from "./fs-store.mjs";
 import { OBS_RECORD_MAX_AGE_MS } from "./obs-ages.mjs";
 
-const { sessionUsageCalls } = armoriqSdk;
 const prunedDirs = new Set();
 
 const isCopied = (line, sessionId) =>

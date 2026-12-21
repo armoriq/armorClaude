@@ -12,10 +12,6 @@ const libDir = path.join(path.dirname(fileURLToPath(import.meta.url)), "..", "sc
 const USED = {
   credentials: ["loadLoginContext"],
   client_identity: ["clientHeaders"],
-  turn_latency: ["TurnTimingStore", "claudeTurnLatencies", "turnLatencyPayloads"],
-  session_transcripts: ["sessionTranscriptPaths"],
-  session_snapshot: ["snapshotSessionUsage"],
-  usage_sync: ["MAX_BATCH_BYTES", "MAX_BATCH_ENTRIES", "MAX_BATCH_SNAPSHOTS"],
 };
 
 test("every SDK module loaded by name serves the same export as the SDK root", () => {
