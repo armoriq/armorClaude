@@ -28,7 +28,7 @@ const POLICY = {
 
 async function orgSession(t, active, status = 200) {
   const backend = await startBackend({
-    "GET /policies/profiles/active": () => [status, { version: 1, policy: null, ...active }],
+    "GET /v1/policy/profiles/active": () => [status, { version: 1, policy: null, ...active }],
   });
   const session = await startHookSession(t, backend, { ARMORIQ_ORG_MODE: "" });
   await savePolicyState(path.join(session.dataDir, "policy.json"), { version: 1, policy: POLICY });
@@ -67,7 +67,7 @@ for (const [label, active] of [
     assert.equal(asked.filter((r) => /\/iap\/sdk\/enforce|\/delegation/.test(r)).length, 0);
     const told = (route) =>
       backend.requests.filter((r) => r.route === route).map((r) => r.monitorAware);
-    assert.deepEqual([...new Set(told("GET /policies/profiles/active"))], ["1"]);
+    assert.deepEqual([...new Set(told("GET /v1/policy/profiles/active"))], ["1"]);
     assert.deepEqual([...new Set(told("POST /v1/audit"))], ["1"]);
   });
 }
@@ -161,7 +161,7 @@ for (const [label, status, active, loseModeFile] of [
 test("an org in Monitor shows nothing in the session from the session start that learns it, and an Enforce org shows its sign-in line from the same point", async (t) => {
   const mode = { enforcementMode: "shadow" };
   const backend = await startBackend({
-    "GET /policies/profiles/active": () => [200, { version: 1, policy: null, ...mode }],
+    "GET /v1/policy/profiles/active": () => [200, { version: 1, policy: null, ...mode }],
   });
   const { hook, dataDir } = await startHookSession(t, backend, { ARMORIQ_ORG_MODE: "" });
   markReloginRequired({ dataDir, observabilityEndpoint: backend.url, apiKey: API_KEY });
@@ -184,7 +184,7 @@ test("an updated copy puts back the policy an older copy swapped for the Monitor
     statements: [],
   };
   const backend = await startBackend({
-    "GET /policies/profiles/active": () => [
+    "GET /v1/policy/profiles/active": () => [
       200,
       { version: 1, policy: null, enforcementMode: "shadow" },
     ],
@@ -205,4 +205,33 @@ test("an updated copy puts back the policy an older copy swapped for the Monitor
   await hook({ hook_event_name: "Stop" });
   await waitFor(() => backend.auditRows.length === 1, 15_000, "the Glob row");
   assert.equal(backend.auditRows[0].would_be, "block");
+});
+
+test("a session with a cached policy starts without waiting on the profile pull, and the first session on a machine waits for it", async (t) => {
+  let hang = true;
+  const backend = await startBackend({
+    "GET /v1/policy/profiles/active": () =>
+      hang ? "hang" : [200, { version: 1, policy: null, enforcementMode: "shadow" }],
+  });
+  const { hook, dataDir } = await startHookSession(t, backend, { ARMORIQ_ORG_MODE: "" });
+
+  let started = Date.now();
+  await hook({ hook_event_name: "SessionStart", source: "startup" });
+  const firstMs = Date.now() - started;
+  assert.ok(firstMs >= 2_000, `the first session waited ${firstMs} ms for its pull`);
+
+  await savePolicyState(path.join(dataDir, "policy.json"), {
+    version: 1,
+    updatedAt: new Date().toISOString(),
+    updatedBy: "test",
+    policy: { rules: [] },
+    history: [],
+  });
+  const { writeFile } = await import("node:fs/promises");
+  await writeFile(path.join(dataDir, "org-mode.json"), JSON.stringify({ mode: "shadow" }));
+  started = Date.now();
+  await hook({ hook_event_name: "SessionStart", source: "startup" });
+  const cachedMs = Date.now() - started;
+  assert.ok(cachedMs < 2_000, `the cached session took ${cachedMs} ms`);
+  hang = false;
 });

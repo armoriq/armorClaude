@@ -28,7 +28,7 @@ const synced = (version, policy) => ({ version, updatedBy: "dashboard-sync", pol
 
 async function orgWithoutPolicy(t) {
   const backend = await startBackend({
-    "GET /policies/profiles/active": () => [200, { version: 0, policy: null }],
+    "GET /v1/policy/profiles/active": () => [200, { version: 0, policy: null }],
   });
   return startHookSession(t, backend);
 }

@@ -49,8 +49,10 @@ export async function startBackend(routes = {}) {
       const handler =
         Object.entries(routes).find(([name]) => name === route)?.[1] ??
         Object.entries(routes).find(([name]) => name === bare)?.[1];
+      const answer = handler?.(body, req);
+      if (answer === "hang") return;
       const [status, reply] =
-        handler?.(body, req) ??
+        answer ??
         (route.startsWith("GET /v1/policy/bundle")
           ? [200, { orgId: "org-test", agents: [] }]
           : route === "POST /v1/tokens"

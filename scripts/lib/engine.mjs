@@ -39,6 +39,7 @@ import { localOnly, notSignedIn, withBackendPosture } from "./config.mjs";
 import { capabilityOf } from "./backend-posture.mjs";
 import { sessionToken } from "./trust-ops.mjs";
 import { appendPrivateFileSync, readJson, writePrivateFile } from "./fs-store.mjs";
+import { existsSync } from "node:fs";
 import { stat, unlink } from "node:fs/promises";
 import path from "node:path";
 import { homedir } from "node:os";
@@ -483,9 +484,15 @@ async function startSession(input, config) {
   // dashboard shows. Awaited so it applies before any tool runs. Fail-safe:
   // never throws and never wipes local policy on error (see the helper).
   let syncNote = "";
-  if (config.apiKey) {
+  // With a cached policy and org mode the session starts on them and the pull runs alongside; a
+  // first session on this machine waits for one pull, so the org policy applies before any tool.
+  const cached =
+    existsSync(config.policyFile) && existsSync(path.join(config.dataDir, "org-mode.json"));
+  if (config.apiKey && cached) {
+    syncActivePolicyFromBackend(config, "hook").catch(() => {});
+  } else if (config.apiKey) {
     try {
-      const pulled = await syncActivePolicyFromBackend(config);
+      const pulled = await syncActivePolicyFromBackend(config, "hook");
       if (pulled.ok && pulled.changed) {
         syncNote =
           pulled.dropped === "restored"
