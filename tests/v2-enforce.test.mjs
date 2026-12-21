@@ -48,7 +48,7 @@ function tokenReply(planId) {
 
 function v2Backend(planId, { bundle = () => [200, BUNDLE], enforce } = {}) {
   return startBackend({
-    "GET /policy/bundles/current": bundle,
+    "GET /v1/policy/bundle": bundle,
     "POST /iap/sdk/token": () => tokenReply(planId),
     "POST /iap/sdk/enforce": (body) => [200, enforce(body)],
     "POST /delegation/request": () => [201, { delegationId: "deleg-1", status: "pending" }],
@@ -80,7 +80,7 @@ test("each call is decided from the org's v2 bundle with its real arguments, wit
   assert.match(reasonOf(blocked), /block:Bash#0/);
 
   assert.equal(routed(backend, "POST /iap/sdk/enforce").length, 0);
-  const fetches = routed(backend, "GET /policy/bundles/current").map((r) => r.route);
+  const fetches = routed(backend, "GET /v1/policy/bundle").map((r) => r.route);
   assert.deepEqual(
     fetches.map((route) => new URL(route.split(" ")[1], "http://x").searchParams.get("agent")),
     ["armorclaude", "claude-code"],
@@ -152,7 +152,7 @@ test("a spent approval is forgotten, so the same held call later files a new req
   let approved = false;
   let filed = 0;
   const backend = await startBackend({
-    "GET /policy/bundles/current": () => [200, BUNDLE],
+    "GET /v1/policy/bundle": () => [200, BUNDLE],
     "POST /iap/sdk/token": () => tokenReply(planId),
     "POST /iap/sdk/enforce": () => [
       200,
@@ -216,7 +216,7 @@ test("in enforce mode a call is denied when the v2 bundle cannot be fetched", as
     tool_input: { command: "ls" },
   });
   assert.equal(decisionOf(output), "deny", JSON.stringify(output));
-  assert.match(reasonOf(output), /policy-bundle-unavailable/);
+  assert.match(reasonOf(output), /backend_unreachable/);
 });
 
 const statement = (id, tool, effect, conditions = []) => ({
@@ -283,7 +283,7 @@ test("an org-wide policy binds as the floor, so the agent's own allow cannot loo
   assert.match(reasonOf(rm), /ArmorIQ policy "args-and-holds" blocked Bash/);
   assert.equal(decisionOf(await bash(hook, "ls")), "allow");
 
-  const agents = routed(backend, "GET /policy/bundles/current").map((r) => r.route);
+  const agents = routed(backend, "GET /v1/policy/bundle").map((r) => r.route);
   assert.ok(
     agents.every((route) => route.includes("agent=armorclaude")),
     agents.join(", ")
@@ -416,7 +416,7 @@ test("on a backend without slug resolution, an unreadable legacy bundle still bl
   const { hook } = await startHookSession(t, backend);
   const output = await bash(hook, "ls");
   assert.equal(decisionOf(output), "deny", JSON.stringify(output));
-  assert.match(reasonOf(output), /policy-bundle-unavailable/);
+  assert.match(reasonOf(output), /backend_unreachable/);
 });
 
 test("on a backend without slug resolution, an inactive legacy agent still blocks", async (t) => {

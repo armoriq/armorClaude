@@ -213,6 +213,19 @@ const auditTimer = setInterval(() => {
 }, AUDIT_FLUSH_INTERVAL_MS);
 auditTimer.unref();
 
+// Hooks read the policy bundle from disk; this keeps it under 30 s old for every login seen.
+const BUNDLE_REVALIDATE_MS = 30_000;
+async function revalidateBundles() {
+  for (const { cfg } of logins.values()) {
+    const edge = cfg ? edgeFor(cfg, { inProcessHook: false }) : null;
+    if (edge?.kind !== "ready") continue;
+    const store = plugin().bundleStore(edge, cfg.dataDir);
+    const agents = [cfg.policyAgentId, cfg.legacyPolicyAgentId].filter(Boolean);
+    await Promise.all(agents.map((agent) => store.revalidate(agent, "background").catch(() => {})));
+  }
+}
+setInterval(() => void revalidateBundles(), BUNDLE_REVALIDATE_MS).unref();
+
 // `cfg` is the per-request effective config snapshot (see effectiveConfigFor)
 // so enforcement + audit gating never read a module-global that a concurrent
 // session mutated between enqueue and execution.

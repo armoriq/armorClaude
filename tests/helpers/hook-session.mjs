@@ -51,7 +51,7 @@ export async function startBackend(routes = {}) {
         Object.entries(routes).find(([name]) => name === bare)?.[1];
       const [status, reply] =
         handler?.(body, req) ??
-        (route.startsWith("GET /policy/bundles/current")
+        (route.startsWith("GET /v1/policy/bundle")
           ? [200, { orgId: "org-test", agents: [] }]
           : [404, {}]);
       res.writeHead(status, { "content-type": "application/json" });

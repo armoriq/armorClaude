@@ -150,7 +150,7 @@ async function startBackend({
         else setTimeout(answer, exportDelayMs);
         return;
       }
-      if (req.method === "GET" && req.url.startsWith("/policy/bundles/current")) {
+      if (req.method === "GET" && req.url.startsWith("/v1/policy/bundle")) {
         res.writeHead(200, { "content-type": "application/json" });
         res.end(JSON.stringify({ orgId: "org-test", agents: [] }));
         return;
@@ -219,6 +219,7 @@ function pluginEnv(home, dataDir, backendUrl) {
     ARMORIQ_ORG_MODE: "enforce",
     ARMORIQ_BACKEND_URL: backendUrl,
     ARMORIQ_CSRG_URL: backendUrl,
+    ARMORIQ_PROXY_URL: backendUrl,
   };
 }
 

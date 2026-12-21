@@ -14,6 +14,7 @@ function buildConfig(tmpDir, overrides = {}) {
     policyFile: path.join(tmpDir, "policy.json"),
     runtimeFile: path.join(tmpDir, "runtime.json"),
     backendEndpoint: NO_V2_POLICY_BACKEND,
+    proxyEndpoint: NO_V2_POLICY_BACKEND,
     csrgEndpoint: "http://127.0.0.1:1",
     apiKey: "test-key",
     useSdkIntent: false,
