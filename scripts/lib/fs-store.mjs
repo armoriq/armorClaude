@@ -11,6 +11,7 @@ import {
   writeSync,
 } from "node:fs";
 import path from "node:path";
+import { setTimeout as sleep } from "node:timers/promises";
 
 export async function readJson(filePath, fallbackValue) {
   try {
@@ -96,3 +97,45 @@ function writeAllSync(filePath, flags, data) {
 export const writePrivateFileSync = (filePath, data) => writeAllSync(filePath, "w", data);
 
 export const appendPrivateFileSync = (filePath, data) => writeAllSync(filePath, "a", data);
+
+const LOCK_WAIT_MS = 5_000;
+
+export function isAlive(pid) {
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch (err) {
+    return err?.code === "EPERM";
+  }
+}
+
+export async function tryFileLock(lockPath) {
+  await ensurePrivateDir(path.dirname(lockPath));
+  for (let attempt = 0; attempt < 2; attempt++) {
+    try {
+      await writeFile(lockPath, String(process.pid), { flag: "wx", mode: PRIVATE_FILE_MODE });
+      return () => unlink(lockPath).catch(() => {});
+    } catch (err) {
+      if (err?.code !== "EEXIST") throw err;
+      const owner = Number((await readFile(lockPath, "utf8").catch(() => "")).trim());
+      if (owner && isAlive(owner)) return null;
+      await unlink(lockPath).catch(() => {});
+    }
+  }
+  return null;
+}
+
+export async function withFileLock(lockPath, fn, waitMs = LOCK_WAIT_MS) {
+  const until = Date.now() + waitMs;
+  let release = await tryFileLock(lockPath);
+  while (!release) {
+    if (Date.now() > until) throw new Error(`${lockPath} is held by another process`);
+    await sleep(25);
+    release = await tryFileLock(lockPath);
+  }
+  try {
+    return await fn();
+  } finally {
+    await release();
+  }
+}
