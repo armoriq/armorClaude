@@ -11,6 +11,7 @@ import { seedBuiltinProfiles } from "./lib/policy-profiles.mjs";
 import { LOGIN_TAG, createAuditWal, loginTag } from "./lib/audit-wal.mjs";
 import { edgeFor, plugin } from "./lib/edge.mjs";
 import { noteOutcome } from "./lib/backend-posture.mjs";
+import { runtimeSessionStore } from "./lib/session-store.mjs";
 import { ensurePrivateDirSync, writePrivateFileSync } from "./lib/fs-store.mjs";
 import { appendDaemonLog, capDaemonLog, daemonLogPath } from "./lib/daemon-log.mjs";
 import {
@@ -234,6 +235,31 @@ async function revalidateBundles() {
   }
 }
 setInterval(() => void revalidateBundles(), BUNDLE_REVALIDATE_MS).unref();
+
+// The SDK keeper mints, refreshes and re-anchors each login's session tokens here, so no hook
+// waits on a mint. It works only on sessions a hook marked for it.
+const KEEPER_TICK_MS = 5_000;
+let keeperRun = null;
+function tickKeepers() {
+  keeperRun ??= (async () => {
+    for (const { cfg } of logins.values()) {
+      const edge = cfg ? edgeFor(cfg, { inProcessHook: false }) : null;
+      if (edge?.kind !== "ready") continue;
+      const errors = await plugin()
+        .tick({
+          store: runtimeSessionStore(cfg),
+          edge,
+          userId: cfg.userId,
+          agentId: cfg.agentId,
+          validitySeconds: cfg.validitySeconds,
+        })
+        .catch((err) => [err]);
+      for (const err of errors) noteOutcome(cfg, err);
+    }
+  })().finally(() => (keeperRun = null));
+  return keeperRun;
+}
+setInterval(() => void tickKeepers(), KEEPER_TICK_MS).unref();
 
 // `cfg` is the per-request effective config snapshot (see effectiveConfigFor)
 // so enforcement + audit gating never read a module-global that a concurrent

@@ -1,6 +1,9 @@
 import armoriqSdk from "@armoriq/sdk";
 import { isPlainObject, isSubsetValue, normalizeToolName } from "./common.mjs";
 import { compilePolicyForSdkIntent } from "./policy-compiler.mjs";
+import { extractAllowedActions } from "./intent-schema.mjs";
+
+export { extractAllowedActions };
 
 const { ArmorIQClient } = armoriqSdk;
 const sdkClientCache = new Map();
@@ -95,26 +98,6 @@ export function planCheckDenial(planCheck, toolName) {
   if (!(planCheck?.deniedTools ?? []).some(named)) return null;
   const reason = (planCheck.deniedReasons ?? []).find(named);
   return `ArmorIQ plan check denied ${toolName}${reason ? ` (${reason})` : ""}`;
-}
-
-export function extractAllowedActions(plan) {
-  const allowed = new Set();
-  const steps = Array.isArray(plan?.steps) ? plan.steps : [];
-  for (const step of steps) {
-    if (!isPlainObject(step)) {
-      continue;
-    }
-    const action =
-      typeof step.action === "string"
-        ? step.action
-        : typeof step.tool === "string"
-          ? step.tool
-          : "";
-    if (action.trim()) {
-      allowed.add(normalizeToolName(action));
-    }
-  }
-  return allowed;
 }
 
 function getStepInputCandidates(step) {
