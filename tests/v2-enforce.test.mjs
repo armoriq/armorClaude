@@ -7,7 +7,7 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import { daemonLogPath } from "../scripts/lib/daemon-log.mjs";
 import { savePolicyState } from "../scripts/lib/policy.mjs";
-import { startBackend, startHookSession, waitFor } from "./helpers/hook-session.mjs";
+import { startBackend, startHookSession, waitFor, csrgToken } from "./helpers/hook-session.mjs";
 
 const POLICY_DOCUMENT = JSON.parse(
   readFileSync(new URL("./fixtures/v2-agent-policy.json", import.meta.url), "utf8")
@@ -31,25 +31,10 @@ const BUNDLE = {
   ],
 };
 
-function tokenReply(planId) {
-  return [
-    200,
-    {
-      success: true,
-      plan_id: planId,
-      plan_hash: "plan-hash",
-      intent_reference: "intent-ref",
-      jwt_token: "jwt-test",
-      token: { issued_at: Date.now() / 1000, expires_at: Date.now() / 1000 + 3600 },
-      step_proofs: [],
-    },
-  ];
-}
-
 function v2Backend(planId, { bundle = () => [200, BUNDLE], enforce } = {}) {
   return startBackend({
     "GET /v1/policy/bundle": bundle,
-    "POST /iap/sdk/token": () => tokenReply(planId),
+    "POST /v1/tokens": () => csrgToken(planId),
     "POST /iap/sdk/enforce": (body) => [200, enforce(body)],
     "POST /delegation/request": () => [201, { delegationId: "deleg-1", status: "pending" }],
   });
@@ -61,9 +46,10 @@ const routed = (backend, route) => backend.requests.filter((r) => r.route.starts
 
 test("the minted plan carries each step's tool input as arguments, the field the backend's v2 plan check reads", async (t) => {
   const backend = await v2Backend(randomUUID());
-  const { hook } = await startHookSession(t, backend);
+  const { hook, tokenReady } = await startHookSession(t, backend);
   await hook({ hook_event_name: "PreToolUse", tool_name: "Bash", tool_input: { command: "ls" } });
-  const [mint] = routed(backend, "POST /iap/sdk/token");
+  await tokenReady();
+  const [mint] = routed(backend, "POST /v1/tokens");
   assert.ok(mint, "no token mint");
   assert.deepEqual(mint.body.plan.steps[0].arguments, { command: "ls" });
 });
@@ -115,8 +101,9 @@ test("a v2 hold stops the call, files one delegation request without an amount, 
             requiresApproval: true,
           },
   });
-  const { hook } = await startHookSession(t, backend);
+  const { hook, tokenReady } = await startHookSession(t, backend);
   await hook({ hook_event_name: "PreToolUse", tool_name: "Bash", tool_input: { command: "ls" } });
+  await tokenReady();
   const write = {
     hook_event_name: "PreToolUse",
     tool_name: "Write",
@@ -153,7 +140,7 @@ test("a spent approval is forgotten, so the same held call later files a new req
   let filed = 0;
   const backend = await startBackend({
     "GET /v1/policy/bundle": () => [200, BUNDLE],
-    "POST /iap/sdk/token": () => tokenReply(planId),
+    "POST /v1/tokens": () => csrgToken(planId),
     "POST /iap/sdk/enforce": () => [
       200,
       approved
@@ -165,8 +152,9 @@ test("a spent approval is forgotten, so the same held call later files a new req
       { delegationId: `deleg-${++filed}`, status: "pending" },
     ],
   });
-  const { hook } = await startHookSession(t, backend);
+  const { hook, tokenReady } = await startHookSession(t, backend);
   await hook({ hook_event_name: "PreToolUse", tool_name: "Bash", tool_input: { command: "ls" } });
+  await tokenReady();
   const write = {
     hook_event_name: "PreToolUse",
     tool_name: "Write",
@@ -448,13 +436,14 @@ const holdOnce = () => ({
 test("a hold read from the product-slug bundle is enforced as the agent the intent token was minted for", async (t) => {
   const bundle = slugBundle([entry("agent-1", "args-and-holds", POLICY_DOCUMENT, "agent")]);
   const backend = await v2Backend(randomUUID(), { bundle: () => [200, bundle], enforce: holdOnce });
-  const { hook } = await startHookSession(t, backend);
+  const { hook, tokenReady } = await startHookSession(t, backend);
   await bash(hook, "ls");
+  await tokenReady();
 
   const held = await hook(heldWrite);
   assert.equal(decisionOf(held), "deny", JSON.stringify(held));
   assert.match(reasonOf(held), /Approval request deleg-1 is waiting for another member/);
-  const [mint] = routed(backend, "POST /iap/sdk/token");
+  const [mint] = routed(backend, "POST /v1/tokens");
   const [enforce] = routed(backend, "POST /iap/sdk/enforce");
   assert.equal(mint.body.agent_id, "claude-code");
   assert.equal(enforce.body.agent_id, mint.body.agent_id);
@@ -540,8 +529,9 @@ test("the hook files a review hold from a bundle without an active policy", asyn
       reason: "hold:mcp_server.review_required",
     }),
   });
-  const { hook } = await startHookSession(t, backend);
+  const { hook, tokenReady } = await startHookSession(t, backend);
   await bash(hook, "ls");
+  await tokenReady();
 
   const held = await hook({
     hook_event_name: "PreToolUse",

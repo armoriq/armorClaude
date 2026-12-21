@@ -1,6 +1,5 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { randomUUID } from "node:crypto";
 import { mkdirSync, mkdtempSync, readFileSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -19,18 +18,6 @@ import {
 const repo = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const { version } = JSON.parse(readFileSync(path.join(repo, "package.json"), "utf8"));
 
-const tokenReply = () => [
-  200,
-  {
-    success: true,
-    plan_id: randomUUID(),
-    plan_hash: "plan-hash",
-    intent_reference: "intent-ref",
-    token: { issued_at: Date.now() / 1000, expires_at: Date.now() / 1000 + 3600 },
-    step_proofs: [],
-  },
-];
-
 function pluginDataDir(name) {
   const dir = path.join(mkdtempSync(path.join(os.tmpdir(), "aq-client-header-")), name);
   mkdirSync(dir);
@@ -43,7 +30,7 @@ for (const [dataDirName, product] of [
   ["armorclaude", "armorclaude"],
 ]) {
   test(`every backend call from a ${dataDirName} install names ${product}/<plugin version>`, async (t) => {
-    const backend = await startBackend({ "POST /iap/sdk/token": tokenReply });
+    const backend = await startBackend();
     const { hook } = await startHookSession(t, backend, {
       CLAUDE_PLUGIN_DATA: pluginDataDir(dataDirName),
     });
@@ -54,8 +41,13 @@ for (const [dataDirName, product] of [
     await hook({ hook_event_name: "PostToolUse", ...ls, tool_response: { stdout: "a\n" } });
     await hook({ hook_event_name: "Stop" });
     await waitFor(() => backend.auditRows.length > 0, 15_000, "an audit upload");
+    await waitFor(
+      () => backend.requests.some((r) => r.route === "POST /v1/tokens"),
+      15_000,
+      "the keeper's mint"
+    );
     const routes = new Set(backend.requests.map((r) => r.route));
-    assert.ok(routes.has("POST /iap/sdk/token"), [...routes].join(", "));
+    assert.ok(routes.has("POST /v1/tokens"), [...routes].join(", "));
     assert.ok(routes.has("POST /v1/audit"), [...routes].join(", "));
     assert.deepEqual(
       backend.requests.filter((r) => r.client !== `${product}/${version}`).map((r) => r.route),

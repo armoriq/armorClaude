@@ -5,22 +5,10 @@ import { existsSync } from "node:fs";
 import { writeFile } from "node:fs/promises";
 import path from "node:path";
 import { computePolicyHash, loadPolicyState, savePolicyState } from "../scripts/lib/policy.mjs";
-import { startBackend, startHookSession, waitFor } from "./helpers/hook-session.mjs";
+import { csrgToken, startBackend, startHookSession, waitFor } from "./helpers/hook-session.mjs";
 
 function tokenRoute(planId) {
-  return {
-    "POST /iap/sdk/token": () => [
-      200,
-      {
-        success: true,
-        plan_id: planId,
-        plan_hash: "plan-hash",
-        intent_reference: "intent-ref",
-        token: { issued_at: Date.now() / 1000, expires_at: Date.now() / 1000 + 3600 },
-        step_proofs: [],
-      },
-    ],
-  };
+  return { "POST /v1/tokens": () => csrgToken(planId) };
 }
 
 const denied = (output) => output?.hookSpecificOutput?.permissionDecision === "deny";
@@ -28,7 +16,7 @@ const denied = (output) => output?.hookSpecificOutput?.permissionDecision === "d
 test("with no confirmed policy, intent is captured: directive, plan, token and plan-linked audit rows, nothing denied (#294)", async (t) => {
   const planId = randomUUID();
   const backend = await startBackend(tokenRoute(planId));
-  const { dataDir, hook } = await startHookSession(t, backend);
+  const { dataDir, hook, tokenReady } = await startHookSession(t, backend);
   assert.equal(existsSync(path.join(dataDir, "policy.json")), false);
 
   const start = await hook({ hook_event_name: "SessionStart", source: "startup" });
@@ -41,7 +29,8 @@ test("with no confirmed policy, intent is captured: directive, plan, token and p
 
   const list = { tool_name: "Bash", tool_input: { command: "ls" } };
   assert.equal(denied(await hook({ hook_event_name: "PreToolUse", ...list })), false);
-  const tokenRequests = backend.requests.filter((r) => r.route === "POST /iap/sdk/token");
+  await tokenReady();
+  const tokenRequests = backend.requests.filter((r) => r.route === "POST /v1/tokens");
   assert.equal(tokenRequests.length, 1);
   assert.equal(tokenRequests[0].body.plan.steps[0].action, "Bash");
   await hook({ hook_event_name: "PostToolUse", ...list, tool_response: { stdout: "a\n" } });
@@ -61,7 +50,7 @@ test("with no confirmed policy, intent is captured: directive, plan, token and p
 });
 
 test("under an all-allow policy an expired intent token that cannot be refreshed does not block the tool (#294)", async (t) => {
-  const backend = await startBackend({ "POST /iap/sdk/token": () => [500, { message: "down" }] });
+  const backend = await startBackend({ "POST /v1/tokens": () => [500, { message: "down" }] });
   const { dataDir, sessionId, hook } = await startHookSession(t, backend);
   const plan = { goal: "list", steps: [{ action: "Bash", mcp: "claude-code" }] };
   const { policy } = await loadPolicyState(path.join(dataDir, "policy.json"));
@@ -121,22 +110,19 @@ test("a plan captured under allow-all does not count as registered once an enfor
   assert.match(output.hookSpecificOutput.permissionDecisionReason, /intent plan missing/);
 });
 
-test("under an all-allow policy a failed token request is not retried until the next prompt (#294)", async (t) => {
+test("a mint refused for billing leaves tools running and is not retried for 15 minutes (#294)", async (t) => {
   const backend = await startBackend({
-    "POST /iap/sdk/token": () => [402, { message: "Payment required: upgrade to Pro" }],
+    "POST /v1/tokens": () => [402, { message: "Payment required: upgrade to Pro" }],
   });
   const { hook } = await startHookSession(t, backend);
-  const tokenRequests = () => backend.requests.filter((r) => r.route === "POST /iap/sdk/token");
+  const tokenRequests = () => backend.requests.filter((r) => r.route === "POST /v1/tokens");
   const bash = { hook_event_name: "PreToolUse", tool_name: "Bash", tool_input: { command: "ls" } };
 
   await hook({ hook_event_name: "UserPromptSubmit", prompt: "list the files" });
   assert.equal(denied(await hook(bash)), false);
-  const afterFirst = tokenRequests().length;
-  assert.ok(afterFirst > 0);
+  await waitFor(() => tokenRequests().length > 0, 15_000, "the keeper's mint");
+  await new Promise((resolve) => setTimeout(resolve, 6_000));
   for (let i = 0; i < 2; i++) assert.equal(denied(await hook(bash)), false);
-  assert.equal(tokenRequests().length, afterFirst);
 
-  await hook({ hook_event_name: "UserPromptSubmit", prompt: "list them again" });
-  assert.equal(denied(await hook(bash)), false);
-  assert.ok(tokenRequests().length > afterFirst);
+  assert.equal(tokenRequests().length, 1);
 });
