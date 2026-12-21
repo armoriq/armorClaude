@@ -4,13 +4,7 @@ import { mkdtemp } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import http from "node:http";
-import {
-  autoRegisterMcp,
-  pushProfile,
-  pullProfiles,
-  syncPolicy,
-  syncMcpRegistry,
-} from "../scripts/lib/backend-client.mjs";
+import { pushProfile, pullProfiles, syncPolicy } from "../scripts/lib/backend-client.mjs";
 import { handleArmorPolicyCommand } from "../scripts/lib/armor-policy-commands.mjs";
 import { savePolicyState } from "../scripts/lib/policy.mjs";
 import { saveProfile, loadProfile } from "../scripts/lib/policy-profiles.mjs";
@@ -70,12 +64,6 @@ function startMockServer(handler) {
   });
 }
 
-test("autoRegisterMcp returns error when no apiKey", async () => {
-  const result = await autoRegisterMcp({ apiKey: "", backendEndpoint: "http://x" }, "github");
-  assert.equal(result.ok, false);
-  assert.ok(result.reason.includes("no backend"));
-});
-
 test("pushProfile returns error when no apiKey", async () => {
   const result = await pushProfile({ apiKey: "", backendEndpoint: "http://x" }, {});
   assert.equal(result.ok, false);
@@ -90,36 +78,6 @@ test("pullProfiles returns error when no apiKey", async () => {
 test("syncPolicy returns error when no apiKey", async () => {
   const result = await syncPolicy({ apiKey: "", backendEndpoint: "http://x" }, {});
   assert.equal(result.ok, false);
-});
-
-test("syncMcpRegistry returns error when no apiKey", async () => {
-  const result = await syncMcpRegistry({ apiKey: "", backendEndpoint: "http://x" });
-  assert.equal(result.ok, false);
-  assert.deepEqual(result.servers, []);
-});
-
-test("autoRegisterMcp sends POST to /mcp/auto-register", async () => {
-  let receivedBody = null;
-  const { server, url } = await startMockServer((req, res) => {
-    let body = "";
-    req.on("data", (c) => (body += c));
-    req.on("end", () => {
-      receivedBody = JSON.parse(body);
-      res.writeHead(200, { "Content-Type": "application/json" });
-      res.end(JSON.stringify({ ok: true }));
-    });
-  });
-  try {
-    const result = await autoRegisterMcp(
-      { apiKey: "test-key", backendEndpoint: url, proxyEndpoint: url, timeoutMs: 5000 },
-      "github"
-    );
-    assert.equal(result.ok, true);
-    assert.equal(receivedBody.mcpName, "github");
-    assert.equal(receivedBody.source, "armorclaude-autodetect");
-  } finally {
-    server.close();
-  }
 });
 
 test("pullProfiles reads the active org policy", async () => {
