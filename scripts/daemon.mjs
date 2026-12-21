@@ -104,11 +104,7 @@ function effectiveConfigFor(configEnv) {
   for (const k of REQUEST_CONFIG_KEYS) {
     if (configEnv[k] !== undefined) merged[k] = configEnv[k];
   }
-  const localMock = merged.armoriqEnv === "local" && !merged.signedOut;
-  Object.assign(
-    merged,
-    loginEnforcement(merged.apiKey, localMock, merged.orgMonitor, merged.orgModeUnknown)
-  );
+  Object.assign(merged, loginEnforcement(merged.apiKey, merged.orgMonitor, merged.orgModeUnknown));
   if (configEnv.backendEndpoint) {
     merged.csrgEndpoint = config.csrgEndpoint || configEnv.backendEndpoint;
   }
