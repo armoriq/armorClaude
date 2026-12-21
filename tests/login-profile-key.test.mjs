@@ -144,7 +144,7 @@ const GRANTED = {
   tokenUsage: { recorded: 1 },
 };
 const ROUTES = {
-  "/observability/policy/lease": "lease",
+  "/v1/telemetry/lease": "lease",
   "/v1/traces": "traces",
   "/dashboard/token-usage": "tokenUsage",
   "/v1/usage/stream": "tokenUsage",
