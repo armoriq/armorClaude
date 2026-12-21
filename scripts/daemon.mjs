@@ -9,6 +9,7 @@ import { REQUEST_CONFIG_KEYS, loadConfig, loginEnforcement } from "./lib/config.
 import { daemonSocketPath, prepareDaemonSocketDir } from "./lib/daemon-socket.mjs";
 import { seedBuiltinProfiles } from "./lib/policy-profiles.mjs";
 import { LOGIN_TAG, createAuditWal, loginTag } from "./lib/audit-wal.mjs";
+import { edgeFor, plugin } from "./lib/edge.mjs";
 import { ensurePrivateDirSync, writePrivateFileSync } from "./lib/fs-store.mjs";
 import { appendDaemonLog, capDaemonLog, daemonLogPath } from "./lib/daemon-log.mjs";
 import {
@@ -170,27 +171,24 @@ function flushAudit(reason) {
 }
 
 async function shipAudit(reason) {
-  const { createIapService } = await import("./lib/iap-service.mjs");
   for (const entry of logins.values()) {
-    if (entry.cfg) await shipLogin(entry, createIapService(entry.cfg), reason);
-    await entry.wal.pruneArchive().catch(() => undefined);
+    if (entry.cfg) await shipLogin(entry.cfg, reason);
   }
 }
 
-async function shipLogin({ wal }, iap, reason) {
-  for (;;) {
-    const { rows, endOffset } = await wal.readBatch(AUDIT_FLUSH_THRESHOLD);
-    if (rows.length === 0) return;
-    try {
-      await iap.createAuditLogBatch(rows);
-    } catch (err) {
-      if (config.debug)
-        process.stderr.write(
-          `[daemon] audit WAL flush failed reason=${reason} err=${err?.message ?? err}\n`
-        );
-      return;
-    }
-    await wal.advanceOffset(endOffset);
+// The SDK's queue reads the WAL's files, sends through the proxy, re-queues rows conmap deferred
+// and quarantines rows it calls invalid; a key, quota or edge error keeps every row.
+async function shipLogin(cfg, reason) {
+  const edge = edgeFor(cfg, { inProcessHook: false });
+  if (edge.kind !== "ready") return;
+  const queue = plugin().auditQueue(edge, cfg.dataDir, { batchRows: AUDIT_FLUSH_THRESHOLD });
+  try {
+    while ((await queue.drainOnce()).status === "sent");
+  } catch (err) {
+    if (config.debug)
+      process.stderr.write(
+        `[daemon] audit flush failed reason=${reason} err=${err?.message ?? err}\n`
+      );
   }
 }
 

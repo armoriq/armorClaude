@@ -72,6 +72,7 @@ export const REQUEST_CONFIG_KEYS = [
   "loginHistory",
   "hadUnusableKey",
   "backendEndpoint",
+  "proxyEndpoint",
   "observabilityEnabled",
   "observabilityEndpoint",
   "observabilityProduct",
@@ -177,6 +178,8 @@ export function loadConfig(env = process.env) {
     armoriqEnv: activeEnv,
     backendEndpoint,
     csrgEndpoint,
+    // Empty: the SDK pairs the proxy with the login origin, as it does for staging and production.
+    proxyEndpoint: env.ARMORIQ_PROXY_URL?.trim() || "",
 
     // ── Observability: ON by default (opt out via `disable_observability`
     //    plugin option / ARMORIQ_OBSERVABILITY_DISABLED). Additive + no-op
@@ -200,7 +203,6 @@ export function loadConfig(env = process.env) {
     orgModeForced: orgModeForced(env),
     orgMonitorNotices: orgMonitorNoticesFor(dataDir, env),
     hadUnusableKey,
-    auditWal: true,
     autoReanchor: true,
     autoRevokeOnEnd: true,
     daemonEnabled: true,

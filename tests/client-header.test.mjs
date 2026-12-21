@@ -56,7 +56,7 @@ for (const [dataDirName, product] of [
     await waitFor(() => backend.auditRows.length > 0, 15_000, "an audit upload");
     const routes = new Set(backend.requests.map((r) => r.route));
     assert.ok(routes.has("POST /iap/sdk/token"), [...routes].join(", "));
-    assert.ok(routes.has("POST /iap/audit/batch"), [...routes].join(", "));
+    assert.ok(routes.has("POST /v1/audit"), [...routes].join(", "));
     assert.deepEqual(
       backend.requests.filter((r) => r.client !== `${product}/${version}`).map((r) => r.route),
       []

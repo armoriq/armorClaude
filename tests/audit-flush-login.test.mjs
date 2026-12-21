@@ -22,7 +22,8 @@ async function startBackend(t, { refuse = new Set(), delayMs = 0 } = {}) {
     const chunks = [];
     req.on("data", (c) => chunks.push(c));
     req.on("end", async () => {
-      if (req.url !== "/iap/audit/batch") return res.writeHead(404).end("{}");
+      if (req.url !== "/v1/audit" || !req.headers["x-armoriq-transport"])
+        return res.writeHead(404).end("{}");
       const key = req.headers["x-api-key"].split(",")[0].trim();
       if (refuse.has(key)) return res.writeHead(401).end("{}");
       await new Promise((resolve) => setTimeout(resolve, delayMs));
@@ -75,6 +76,7 @@ function plugin(t) {
         ARMORIQ_ENV: "local",
         ARMORIQ_BACKEND_URL: backend.url,
         ARMORIQ_CSRG_URL: backend.url,
+        ARMORIQ_PROXY_URL: backend.url,
       };
       const child = spawn(process.execPath, [hookRouter], {
         env,
