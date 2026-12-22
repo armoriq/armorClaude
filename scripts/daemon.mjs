@@ -465,6 +465,8 @@ async function handleLine(rawLine, socket) {
       }
       await journalHook(event, input, output, effectiveConfig);
       socket.write(JSON.stringify({ reqId, output }) + "\n");
+      // Mint now for a plan this call handed over; the timer covers refreshes and retries.
+      if (event === "PreToolUse") void tickKeepers();
       syncUsageAfter(event, effectiveConfig, input);
       return;
     }

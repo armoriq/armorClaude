@@ -5,7 +5,7 @@ import { readFileSync } from "node:fs";
 import { writeFile } from "node:fs/promises";
 import path from "node:path";
 import { computePolicyHash, savePolicyState } from "../scripts/lib/policy.mjs";
-import { startBackend, startHookSession } from "./helpers/hook-session.mjs";
+import { csrgToken, startBackend, startHookSession, waitFor } from "./helpers/hook-session.mjs";
 
 const POLICY = {
   schemaVersion: "armor.policy.v1",
@@ -79,6 +79,14 @@ const check = (validated, deniedTools, deniedReasons, reason) => ({
   deniedReasons,
   defaultEnforcementAction: "block",
 });
+// The plan check as CSRG's /v1/tokens answers it.
+const wireCheck = ({ validated, allowedTools, deniedTools, deniedReasons }) => ({
+  validated,
+  allowed_tools: allowedTools,
+  denied_tools: deniedTools,
+  denied_reasons: deniedReasons,
+  default_enforcement_action: "block",
+});
 const reasonOf = (output) => output?.hookSpecificOutput?.permissionDecisionReason ?? "";
 const denied = (output) => output?.hookSpecificOutput?.permissionDecision === "deny";
 
@@ -127,7 +135,12 @@ test("in monitor mode a denied tool runs and the would-be denial is logged", asy
 });
 
 async function registeredSession(t, { planCheck, policy = POLICY, env }) {
-  const backend = await startBackend();
+  const backend = await startBackend({
+    "POST /v1/tokens": () => {
+      const [status, body] = csrgToken(randomUUID(), "jwt-keeper");
+      return [status, { ...body, policy_validation: wireCheck(planCheck) }];
+    },
+  });
   const session = await startHookSession(t, backend, env);
   await savePolicyState(path.join(session.dataDir, "policy.json"), { version: 1, policy });
   const plan = {
@@ -178,7 +191,7 @@ const READ_DENIED = check(
 );
 
 test("in enforce mode a Read or WebFetch the plan check denies is denied, before and after the plan is consumed (#394)", async (t) => {
-  const { pre } = await registeredSession(t, { planCheck: READ_DENIED });
+  const { pre, dataDir } = await registeredSession(t, { planCheck: READ_DENIED });
   const first = await pre("Read", { file_path: "/tmp/a.txt" });
   assert.equal(denied(first), true, JSON.stringify(first));
   assert.match(reasonOf(first), /plan check denied Read \(Read: block:no-reads#0\)/);
@@ -186,6 +199,9 @@ test("in enforce mode a Read or WebFetch the plan check denies is denied, before
   assert.equal(denied(fetch), true, JSON.stringify(fetch));
   assert.match(reasonOf(fetch), /plan check denied WebFetch/);
   await pre("Edit", { file_path: "/tmp/a.txt", old_string: "a", new_string: "b" });
+  const minted = () =>
+    readFileSync(path.join(dataDir, "runtime.json"), "utf8").includes("jwt-keeper");
+  await waitFor(minted, 10_000, "the keeper's token");
   const later = await pre("Read", { file_path: "/tmp/a.txt" });
   assert.equal(denied(later), true, JSON.stringify(later));
   assert.match(reasonOf(later), /plan check denied Read/);

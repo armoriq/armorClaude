@@ -103,3 +103,16 @@ test("a second plan is re-anchored by the keeper with the session's token, and S
   assert.equal(revoke.body.token, "jwt-session");
   assert.match(revoke.transport, /^sdk\//);
 });
+
+test("a plan is minted right after the tool call that made it, not on the keeper's next 5 s tick", async (t) => {
+  const backend = await startBackend({ "POST /v1/tokens": () => csrgToken(randomUUID()) });
+  const { hook } = await startHookSession(t, backend);
+
+  await hook({ hook_event_name: "PreToolUse", tool_name: "Bash", tool_input: { command: "ls" } });
+
+  await waitFor(
+    () => backend.requests.some((r) => r.route === "POST /v1/tokens"),
+    2_000,
+    "the mint"
+  );
+});
