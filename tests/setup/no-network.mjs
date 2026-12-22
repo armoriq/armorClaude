@@ -1,3 +1,4 @@
+import { appendFileSync } from "node:fs";
 import net from "node:net";
 
 const INSTALLED = Symbol.for("armorclaude.tests.no-network");
@@ -40,9 +41,16 @@ if (!globalThis[INSTALLED]) {
     return error;
   };
 
+  // A test that sets ARMORIQ_CONNECT_LOG gets every connection this process opens, one JSON line
+  // each. fetch opens its sockets without Socket#connect, so its targets are logged in its wrapper.
+  const connectLog = process.env.ARMORIQ_CONNECT_LOG;
+  const logTarget = (target) =>
+    connectLog &&
+    appendFileSync(connectLog, `${JSON.stringify({ pid: process.pid, ...target })}\n`);
   const connect = net.Socket.prototype.connect;
   net.Socket.prototype.connect = function guardedConnect(...args) {
     const target = connectTarget(args);
+    logTarget(target);
     if (!target.path && !isLoopbackHost(target.host)) {
       throw blocked(target.host, target.port);
     }
@@ -52,6 +60,7 @@ if (!globalThis[INSTALLED]) {
   const fetch = globalThis.fetch;
   globalThis.fetch = function guardedFetch(input, init) {
     const target = fetchTarget(input);
+    if (target) logTarget(target);
     if (target && !isLoopbackHost(target.host)) {
       return Promise.reject(blocked(target.host, target.port));
     }
