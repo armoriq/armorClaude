@@ -30,7 +30,6 @@ import {
   resolvePlan,
 } from "./intent.mjs";
 import { keeperRequest } from "./keeper-session.mjs";
-import { createIapService } from "./iap-service.mjs";
 import { PolicyFileError, computePolicyHash, evaluatePolicy, loadPolicyState } from "./policy.mjs";
 import { normalizePolicyIr } from "./policy-ir.mjs";
 import { INTENT_PLAN_FORMAT, INTENT_PLAN_ZOD, normalizeIntentPlan } from "./intent-schema.mjs";
@@ -799,7 +798,7 @@ async function auditBlocked(input, config, code, source, v2) {
       executed_at: new Date().toISOString(),
       duration_ms: 0,
     };
-    const target = await emitAudit({ dto, config, iapService: createIapService(config) });
+    const target = await emitAudit({ dto, config });
     debugLog(config, `audit log (blocked) ${target} for ${toolName}`);
   } catch (error) {
     debugLog(config, `audit log (blocked) failed: ${error}`);
@@ -1390,7 +1389,6 @@ export async function handlePostToolUse(input, config) {
   try {
     const runtimeState = await loadRuntimeState(config.runtimeFile);
     const session = getSession(runtimeState, sessionId) || {};
-    const iapService = createIapService(config);
 
     const intentTokenRaw = session.intentTokenRaw || "";
     const inputs = sanitizeParams(input.tool_input, config.sanitize);
@@ -1432,7 +1430,7 @@ export async function handlePostToolUse(input, config) {
       };
     }
 
-    const target = await emitAudit({ dto: withWouldBe(dto, wouldBe), config, iapService });
+    const target = await emitAudit({ dto: withWouldBe(dto, wouldBe), config });
     debugLog(config, `audit log ${target} for ${toolName}`);
   } catch (error) {
     // Audit is best-effort — don't block
@@ -1457,7 +1455,6 @@ export async function handlePostToolUseFailure(input, config) {
   try {
     const runtimeState = await loadRuntimeState(config.runtimeFile);
     const session = getSession(runtimeState, sessionId) || {};
-    const iapService = createIapService(config);
 
     const intentTokenRaw = session.intentTokenRaw || "";
     const wouldBe = config.orgMonitor ? await takeWouldBe(config.dataDir, input) : null;
@@ -1479,7 +1476,7 @@ export async function handlePostToolUseFailure(input, config) {
       duration_ms: _computeToolDuration(input),
     };
 
-    const target = await emitAudit({ dto: withWouldBe(dto, wouldBe), config, iapService });
+    const target = await emitAudit({ dto: withWouldBe(dto, wouldBe), config });
     debugLog(config, `audit log (failure) ${target} for ${toolName}`);
   } catch (error) {
     debugLog(config, `audit log (failure) failed: ${error}`);
