@@ -240,3 +240,29 @@ test("a session with a cached policy starts without waiting on the profile pull,
   );
   hang = false;
 });
+
+for (const [label, active] of [
+  ["Quiet", { enforcementMode: "shadow" }],
+  ["Show in chat", { enforcementMode: "shadow", monitorNotices: true }],
+]) {
+  test(`an org in ${label} still answers /armor, typed as the command or as a prompt, and stays silent on other prompts`, async (t) => {
+    const { hook } = await orgSession(t, active);
+    for (const event of [
+      {
+        hook_event_name: "UserPromptExpansion",
+        prompt: "/armorclaude:armor policy list",
+        command_name: "armorclaude:armor",
+        command_args: "policy list",
+      },
+      { hook_event_name: "UserPromptSubmit", prompt: "/armorclaude:armor policy list" },
+    ]) {
+      const reply = await hook(event);
+      assert.equal(reply?.decision, "block", event.hook_event_name);
+      assert.match(reply.reason, /handled OK[\s\S]*no-glob/, event.hook_event_name);
+    }
+    assert.equal(
+      await hook({ hook_event_name: "UserPromptSubmit", prompt: "tidy the repo" }),
+      null
+    );
+  });
+}
