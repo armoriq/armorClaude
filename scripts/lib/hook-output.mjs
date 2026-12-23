@@ -71,10 +71,15 @@ export function blockPrompt(reason) {
   };
 }
 
+const ARMOR_REPLY = "(ArmorClaude — handled OK)\n";
+
 /** Only a block hides /armor text from the model; Claude Code prefixes it with "operation blocked by hook:". */
 export function armorReply(reason) {
-  return blockPrompt(`(ArmorClaude — handled OK)\n${reason}`);
+  return blockPrompt(`${ARMOR_REPLY}${reason}`);
 }
+
+export const isArmorReply = (output) =>
+  output?.decision === "block" && String(output.reason ?? "").startsWith(ARMOR_REPLY);
 
 export function addPromptContext(context, hookEventName = "UserPromptSubmit") {
   return {
