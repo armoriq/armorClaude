@@ -1300,18 +1300,12 @@ async function decidePreToolUse(input, config, ctx = {}) {
   await saveRuntimeState(config.runtimeFile, runtimeState);
   if (v2?.action === "hold" && config.orgMonitor) return askPreTool("policy_v2_hold", v2.reason);
   if (v2?.action === "hold") {
-    const v2Session = getSession(runtimeState, sessionId) || {};
     const held = await resolveV2Hold(config, {
-      intentTokenRaw,
+      sessionId,
       toolName,
       toolArgs: input.tool_input,
-      session: v2Session,
       policyName: v2.matchedPolicy,
     });
-    if (v2Session.v2Delegations) {
-      upsertSession(runtimeState, sessionId, { v2Delegations: v2Session.v2Delegations });
-      await saveRuntimeState(config.runtimeFile, runtimeState);
-    }
     if (held.action === "block" && shouldDeny(config)) {
       return denyPreTool("policy_v2_block", held.reason);
     }
