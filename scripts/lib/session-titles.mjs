@@ -1,6 +1,7 @@
-import armoriqSdk from "@armoriq/sdk";
+import { claudeSessionTitle } from "./claude-transcripts.mjs";
+import { plugin } from "./edge.mjs";
 
-const { claudeSessionTitle, MAX_BATCH_SNAPSHOTS } = armoriqSdk;
+const { MAX_BATCH_SNAPSHOTS } = plugin();
 const MAX_TITLE_LENGTH = 200;
 
 function cut(title) {

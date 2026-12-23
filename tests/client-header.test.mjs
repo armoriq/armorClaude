@@ -64,7 +64,7 @@ test("the usage upload names armorclaude/<plugin version> on every call", () =>
     await stop(h, b.url, false, id);
     await until(() => sessionBatches(b, id).length > 0, "the usage batch");
     const routes = new Set(b.clients.map((c) => c.route));
-    assert.ok(routes.has("POST /dashboard/token-usage/batch"), [...routes].join(", "));
+    assert.ok(routes.has("POST /v1/usage/batch"), [...routes].join(", "));
     assert.deepEqual(
       b.clients.filter((c) => c.client !== `armorclaude/${version}`).map((c) => c.route),
       []

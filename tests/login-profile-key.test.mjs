@@ -147,8 +147,8 @@ const ROUTES = {
   "/observability/policy/lease": "lease",
   "/v1/traces": "traces",
   "/dashboard/token-usage": "tokenUsage",
-  "/dashboard/token-usage/stream": "tokenUsage",
-  "/dashboard/token-usage/batch": "tokenUsage",
+  "/v1/usage/stream": "tokenUsage",
+  "/v1/usage/batch": "tokenUsage",
 };
 
 async function startBackend(refusals) {
