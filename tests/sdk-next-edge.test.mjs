@@ -7,7 +7,7 @@ import { fileURLToPath } from "node:url";
 import { edgeFor, plugin } from "../scripts/lib/edge.mjs";
 
 const require = createRequire(import.meta.url);
-const { startStandIn } = require("@armoriq/sdk-next/plugin/testing");
+const { startStandIn } = require("@armoriq/sdk/plugin/testing");
 const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 
 const configFor = (url, apiKey) => ({
