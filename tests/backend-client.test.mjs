@@ -111,7 +111,7 @@ test("autoRegisterMcp sends POST to /mcp/auto-register", async () => {
   });
   try {
     const result = await autoRegisterMcp(
-      { apiKey: "test-key", backendEndpoint: url, timeoutMs: 5000 },
+      { apiKey: "test-key", backendEndpoint: url, proxyEndpoint: url, timeoutMs: 5000 },
       "github"
     );
     assert.equal(result.ok, true);
@@ -131,6 +131,7 @@ test("pullProfiles reads the active org policy", async () => {
     const result = await pullProfiles({
       apiKey: "test-key",
       backendEndpoint: url,
+      proxyEndpoint: url,
       timeoutMs: 5000,
     });
     assert.equal(result.ok, true);
@@ -154,7 +155,13 @@ test("syncPolicy stages a draft then a proposal", async () => {
   });
   try {
     const result = await syncPolicy(
-      { apiKey: "test-key", backendEndpoint: url, timeoutMs: 5000, orgId: "org-1" },
+      {
+        apiKey: "test-key",
+        backendEndpoint: url,
+        proxyEndpoint: url,
+        timeoutMs: 5000,
+        orgId: "org-1",
+      },
       {
         version: 3,
         policy: { rules: [{ id: "p1", action: "deny", tool: "Bash" }] },
@@ -164,12 +171,12 @@ test("syncPolicy stages a draft then a proposal", async () => {
     assert.equal(result.ok, true);
     assert.equal(hits.length, 2);
     assert.equal(hits[0].method, "PUT");
-    assert.ok(hits[0].path.endsWith("/policies/profiles/draft"));
+    assert.ok(hits[0].path.endsWith("/v1/policy/profiles/draft"));
     assert.deepEqual(hits[0].body.policy, {
       rules: [{ id: "p1", action: "deny", tool: "Bash" }],
     });
     assert.equal(hits[1].method, "POST");
-    assert.ok(hits[1].path.endsWith("/policies/profiles/propose"));
+    assert.ok(hits[1].path.endsWith("/v1/policy/profiles/propose"));
   } finally {
     server.close();
   }
@@ -206,7 +213,11 @@ test("/armor policy profile push with apiKey sends to backend", async () => {
   });
   try {
     const tmp = await mkdtemp(path.join(os.tmpdir(), "backend-test-"));
-    const config = buildConfig(tmp, { apiKey: "test-key", backendEndpoint: url });
+    const config = buildConfig(tmp, {
+      apiKey: "test-key",
+      backendEndpoint: url,
+      proxyEndpoint: url,
+    });
     await saveProfile(config, "my-profile", "test", [{ id: "p1", action: "allow", tool: "*" }]);
     const out = await handleArmorPolicyCommand("/armor policy profile push my-profile", config);
     assert.ok(received, "Backend should have received the request");
@@ -228,7 +239,11 @@ test("/armor policy profile pull with apiKey saves profiles locally", async () =
   });
   try {
     const tmp = await mkdtemp(path.join(os.tmpdir(), "backend-test-"));
-    const config = buildConfig(tmp, { apiKey: "test-key", backendEndpoint: url });
+    const config = buildConfig(tmp, {
+      apiKey: "test-key",
+      backendEndpoint: url,
+      proxyEndpoint: url,
+    });
     const out = await handleArmorPolicyCommand("/armor policy profile pull", config);
     assert.ok(out.includes("Pulled 1"));
     const local = await loadProfile(config, "active");
@@ -250,7 +265,11 @@ test("/armor policy sync with apiKey sends to backend", async () => {
   });
   try {
     const tmp = await mkdtemp(path.join(os.tmpdir(), "backend-test-"));
-    const config = buildConfig(tmp, { apiKey: "test-key", backendEndpoint: url });
+    const config = buildConfig(tmp, {
+      apiKey: "test-key",
+      backendEndpoint: url,
+      proxyEndpoint: url,
+    });
     await seedPolicy(config, [{ id: "p1", action: "deny", tool: "Bash" }]);
     const out = await handleArmorPolicyCommand("/armor policy sync", config);
     assert.ok(received);

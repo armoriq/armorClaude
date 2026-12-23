@@ -1,4 +1,5 @@
 import { postJson, buildAuthHeaders } from "./common.mjs";
+import { noteOutcome } from "./backend-posture.mjs";
 
 function endpoint(config, path) {
   const base = (config.backendEndpoint || "").replace(/\/+$/, "");
@@ -7,10 +8,6 @@ function endpoint(config, path) {
 
 function hasBackend(config) {
   return Boolean(config.apiKey && config.backendEndpoint);
-}
-
-export async function enforceCall(config, body) {
-  return jsonRequest(config, "POST", "/iap/sdk/enforce", body);
 }
 
 export async function autoRegisterMcp(config, serverName) {
@@ -28,49 +25,51 @@ export async function autoRegisterMcp(config, serverName) {
   }
 }
 
-async function jsonRequest(config, method, apiPath, body) {
-  const controller = new AbortController();
-  const timeout = setTimeout(() => controller.abort(), config.timeoutMs || 8000);
+// Profile calls go through the SDK edge to the proxy's /v1/policy/profiles/*; `budget` is "hook"
+// inside a hook and "command" for an /armor command.
+async function profileRequest(config, route, budget, body) {
+  const { edgeFor, plugin } = await import("./edge.mjs");
+  const edge = edgeFor(config, { inProcessHook: true });
+  if (edge.kind !== "ready") return { ok: false, reason: "not signed in to ArmorIQ" };
   try {
-    const res = await fetch(endpoint(config, apiPath), {
-      method,
-      headers: buildAuthHeaders(config),
-      body: body === undefined ? undefined : JSON.stringify(body),
-      signal: controller.signal,
+    const res = await edge.request(plugin().ROUTES[route], budget, {
+      ...(body === undefined ? {} : { body }),
+      passRefusals: true,
     });
-    const data = await res.json().catch(() => null);
-    return { ok: res.ok, status: res.status, data };
-  } finally {
-    clearTimeout(timeout);
+    noteOutcome(config, res);
+    return { ok: res.status >= 200 && res.status < 300, status: res.status, data: res.data };
+  } catch (err) {
+    noteOutcome(config, err);
+    return { ok: false, reason: String(err?.message || err) };
   }
 }
 
 export async function proposePolicy(config, policy, reason) {
   if (!hasBackend(config)) return { ok: false, reason: "no backend configured" };
   if (!policy) return { ok: false, reason: "no policy to propose" };
-  try {
-    const draft = await jsonRequest(config, "PUT", "/policies/profiles/draft", {
-      policy,
-      orgId: config.orgId || undefined,
-    });
-    if (!draft.ok) {
-      return { ok: false, status: draft.status, reason: `draft failed: HTTP ${draft.status}` };
-    }
-    const proposal = await jsonRequest(config, "POST", "/policies/profiles/propose", {
-      reason: reason || "Updated via /armor (terminal)",
-      orgId: config.orgId || undefined,
-    });
-    if (!proposal.ok) {
-      return {
-        ok: false,
-        status: proposal.status,
-        reason: `propose failed: HTTP ${proposal.status}`,
-      };
-    }
-    return { ok: true, status: proposal.status, data: proposal.data };
-  } catch (err) {
-    return { ok: false, reason: String(err?.message || err) };
+  const draft = await profileRequest(config, "profilesDraft", "command", {
+    policy,
+    orgId: config.orgId || undefined,
+  });
+  if (!draft.ok) {
+    return {
+      ok: false,
+      status: draft.status,
+      reason: draft.reason ?? `draft failed: HTTP ${draft.status}`,
+    };
   }
+  const proposal = await profileRequest(config, "profilesPropose", "command", {
+    reason: reason || "Updated via /armor (terminal)",
+    orgId: config.orgId || undefined,
+  });
+  if (!proposal.ok) {
+    return {
+      ok: false,
+      status: proposal.status,
+      reason: proposal.reason ?? `propose failed: HTTP ${proposal.status}`,
+    };
+  }
+  return { ok: true, status: proposal.status, data: proposal.data };
 }
 
 export async function pushProfile(config, profile) {
@@ -85,24 +84,21 @@ export async function syncPolicy(config, policyState) {
   return proposePolicy(config, policyState?.policy, "Policy synced via /armor (terminal)");
 }
 
-export async function pullProfiles(config) {
+export async function pullProfiles(config, budget = "command") {
   if (!hasBackend(config)) return { ok: false, reason: "no backend configured", profiles: [] };
-  try {
-    const res = await jsonRequest(config, "GET", "/policies/profiles/active");
-    const policy = res.data?.policy;
-    const profiles = policy
-      ? [{ profile: { name: "active", description: "Active org policy" }, policy }]
-      : [];
-    return {
-      ok: res.ok,
-      status: res.status,
-      profiles,
-      mode: res.data?.enforcementMode,
-      notices: res.data?.monitorNotices,
-    };
-  } catch (err) {
-    return { ok: false, reason: String(err?.message || err), profiles: [] };
-  }
+  const res = await profileRequest(config, "profilesActive", budget);
+  if (!res.ok) return { ...res, profiles: [] };
+  const policy = res.data?.policy;
+  const profiles = policy
+    ? [{ profile: { name: "active", description: "Active org policy" }, policy }]
+    : [];
+  return {
+    ok: true,
+    status: res.status,
+    profiles,
+    mode: res.data?.enforcementMode,
+    notices: res.data?.monitorNotices,
+  };
 }
 
 export async function syncMcpRegistry(config) {
