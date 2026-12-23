@@ -1,4 +1,5 @@
 import { normalizeToolName } from "./common.mjs";
+import { appendDaemonLog } from "./daemon-log.mjs";
 import { edgeFor, plugin } from "./edge.mjs";
 
 export const UNREACHABLE_FOR_MS = 30_000;
@@ -38,6 +39,18 @@ export function noteOutcome(config, outcome) {
   if (!config.apiKey) return;
   const edge = edgeFor(config, { inProcessHook: true });
   if (edge.kind !== "ready") return;
+  // The posture reads any error but an outage as unreachable too, so a bug would look like one.
+  if (outcome instanceof Error && outcome.name !== "EdgeUnavailableError") {
+    try {
+      const message = String(outcome.message).split(config.apiKey).join("[redacted]");
+      appendDaemonLog(
+        config.dataDir,
+        `[armorclaude] ArmorIQ call failed: ${outcome.name}: ${message} at=${new Date().toISOString()}`
+      );
+    } catch {
+      // Unwritable data dir: the posture is still recorded below.
+    }
+  }
   try {
     plugin().notePosture(config.dataDir, edge.loginTag, outcome);
   } catch {

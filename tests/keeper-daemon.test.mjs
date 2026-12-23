@@ -4,7 +4,14 @@ import { randomUUID } from "node:crypto";
 import { readFileSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { updateRuntimeLocked } from "../scripts/lib/runtime-state.mjs";
-import { csrgToken, startBackend, startHookSession, waitFor } from "./helpers/hook-session.mjs";
+import { daemonLogPath } from "../scripts/lib/daemon-log.mjs";
+import {
+  API_KEY,
+  csrgToken,
+  startBackend,
+  startHookSession,
+  waitFor,
+} from "./helpers/hook-session.mjs";
 
 const PLAN = { goal: "list files", steps: [{ action: "Bash", mcp: "claude-code" }] };
 
@@ -115,4 +122,27 @@ test("a plan is minted right after the tool call that made it, not on the keeper
     2_000,
     "the mint"
   );
+});
+
+test("a mint ArmorIQ refuses for a reason other than an outage is written to daemon.log, key masked", async (t) => {
+  const backend = await startBackend({
+    "POST /v1/tokens": () => [200, { success: false, message: `plan rejected for ${API_KEY}` }],
+  });
+  const { hook, dataDir } = await startHookSession(t, backend);
+  const log = () => {
+    try {
+      return readFileSync(daemonLogPath(dataDir), "utf8");
+    } catch {
+      return "";
+    }
+  };
+
+  await hook({ hook_event_name: "PreToolUse", tool_name: "Bash", tool_input: { command: "ls" } });
+
+  await waitFor(() => log().includes("ArmorIQ call failed"), 10_000, "the daemon.log line");
+  assert.match(
+    log(),
+    /InvalidTokenException: Token issuance failed: plan rejected for \[redacted\]/
+  );
+  assert.doesNotMatch(log(), new RegExp(API_KEY));
 });
