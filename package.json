@@ -21,7 +21,7 @@
   },
   "dependencies": {
     "@armoriq/policy-ir": "^0.1.9",
-    "@armoriq/sdk": "^1.1.0",
+    "@armoriq/sdk": "^1.1.1",
     "@modelcontextprotocol/sdk": "^1.30.0",
     "zod": "^4.6.5"
   },
