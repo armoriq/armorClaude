@@ -580,3 +580,36 @@ test("the PreToolUse hook applies a workspace folder rule to direct and shell re
     "allow"
   );
 });
+
+// regression: armoriq-sdk-customer-ts#877
+test("a held call in a session whose plan is too large to sign is blocked with why, and the plan is not minted again", async (t) => {
+  const backend = await startBackend({
+    "GET /v1/policy/bundle": () => [200, BUNDLE],
+    "POST /v1/tokens": () => [413, { message: "plan too large" }],
+  });
+  const { hook, dataDir, sessionId } = await startHookSession(t, backend);
+  const keeper = () => {
+    try {
+      return JSON.parse(readFileSync(path.join(dataDir, "runtime.json"), "utf8")).sessions[
+        sessionId
+      ]?.keeper;
+    } catch {
+      return undefined;
+    }
+  };
+  const bash = { hook_event_name: "PreToolUse", tool_name: "Bash", tool_input: { command: "ls" } };
+  await hook(bash);
+  await waitFor(() => keeper()?.state?.kind === "too_large", 15_000, "the too-large mark");
+
+  const held = await hook({
+    hook_event_name: "PreToolUse",
+    tool_name: "Write",
+    tool_input: { file_path: "/workspace/secrets/a.txt", content: "hi" },
+  });
+  await hook(bash);
+  await new Promise((resolve) => setTimeout(resolve, 1_500));
+
+  assert.equal(decisionOf(held), "deny", JSON.stringify(held));
+  assert.match(reasonOf(held), /too large\. Register a new plan with register_intent_plan/);
+  assert.equal(routed(backend, "POST /v1/tokens").length, 1);
+});

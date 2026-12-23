@@ -1,7 +1,8 @@
 import { plugin } from "./edge.mjs";
 import { compilePolicyForSdkIntent } from "./policy-compiler.mjs";
 
-const WORKING = new Set(["pending", "active", "pending_reanchor"]);
+// A session working on this plan, or refused for it as too large, needs no new mint.
+const SETTLED = new Set(["pending", "active", "pending_reanchor", "too_large"]);
 
 /**
  * The keeper record that asks the daemon to mint (or re-anchor) for `plan`, or null when the
@@ -13,7 +14,7 @@ export function keeperRequest(session, plan, { policy, policyHash, force = false
   const planHash = plugin().planHashOf(plan);
   const current = session?.keeper;
   const state = current?.state;
-  if (!force && WORKING.has(state?.kind) && plugin().planHashOf(state.plan) === planHash)
+  if (!force && SETTLED.has(state?.kind) && plugin().planHashOf(state.plan) === planHash)
     return null;
   const generation = (current?.generation ?? 0) + 1;
   const lastActivityAt = Date.now();
