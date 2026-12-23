@@ -11,8 +11,8 @@ import { loginCommand, statusCommand } from "./config.mjs";
 import {
   UNREACHABLE_FOR_MS,
   capabilityOf,
-  noteBackendStatus,
-  noteBackendUnreachable,
+  noteOutcome,
+  postureOf,
   signedOut,
 } from "./backend-posture.mjs";
 
@@ -27,10 +27,9 @@ async function currentRead(config, store, agentId) {
   if (!store.shouldFetchInHook(read)) return read;
   try {
     await store.revalidate(agentId, "hook");
-    noteBackendStatus(config, 200);
+    noteOutcome(config, { status: 200 });
   } catch (err) {
-    if (err?.name === "KeyRejectedError") noteBackendStatus(config, 401);
-    else noteBackendUnreachable(config);
+    noteOutcome(config, err);
   }
   return store.read(agentId);
 }
@@ -120,6 +119,18 @@ export async function decideV2(config, toolName, toolArgs, workspace) {
   if (signedOut(config)) {
     if (read) return { allowed: true, action: "allow", reason: "signed_out" };
     return { allowed: false, action: "block", code: "signed_out", reason: signedOutReason(config) };
+  }
+  const posture = postureOf(config);
+  if (!read && posture.kind === "outdated") {
+    return {
+      allowed: false,
+      action: "block",
+      code: "client_outdated",
+      reason: `ArmorClaude is too old for ArmorIQ, so tools that change files or run commands are blocked until you update it. Reads still work.${posture.update ? ` ${posture.update}` : ""}`,
+    };
+  }
+  if (!read && posture.kind === "misconfigured") {
+    return { allowed: false, action: "block", code: "misconfigured", reason: posture.message };
   }
   if (!state) return block("policy-bundle-unavailable");
   if (!read && state.store.writesBlocked(state.read)) {
