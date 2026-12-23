@@ -1520,7 +1520,7 @@ export async function handleSessionEnd(input, config) {
   if (config.autoRevokeOnEnd && session?.intentTokenRaw) {
     const token = sessionToken(session);
     if (token && (!Number.isFinite(session.expiresAt) || session.expiresAt > nowEpochSeconds())) {
-      queueRevoke(config, token, "armorclaude:session-ended");
+      queueRevoke(config, token, "armorclaude:session-ended", session.keeper?.login);
     }
   }
 

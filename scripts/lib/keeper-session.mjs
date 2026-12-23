@@ -9,8 +9,7 @@ export const keeperLogin = (config) =>
   config?.apiKey ? loginTag(config.backendEndpoint, config.apiKey) : undefined;
 
 /** SessionEnd queues its revoke for the daemon, since the hook is cancelled after about 1.5 s. */
-export function queueRevoke(config, token, reason) {
-  const login = keeperLogin(config);
+export function queueRevoke(config, token, reason, login = keeperLogin(config)) {
   appendPrivateFileSync(
     path.join(config.dataDir, "revoke-requests.jsonl"),
     `${JSON.stringify({ token, reason, ...(login ? { login } : {}) })}\n`
@@ -30,12 +29,14 @@ export function keeperRequest(session, plan, { policy, policyHash, force = false
   const planHash = plugin().planHashOf(plan);
   const current = session?.keeper;
   const state = current?.state;
-  if (!force && SETTLED.has(state?.kind) && plugin().planHashOf(state.plan) === planHash)
+  // A record another login minted is that login's token: never kept, never re-anchored under this key.
+  const fresh = force || Boolean(login && current?.login && current.login !== login);
+  if (!fresh && SETTLED.has(state?.kind) && plugin().planHashOf(state.plan) === planHash)
     return null;
   const generation = (current?.generation ?? 0) + 1;
   const lastActivityAt = Date.now();
   const owner = login ? { login } : {};
-  if (!force && state?.kind === "active") {
+  if (!fresh && state?.kind === "active") {
     return {
       generation,
       lastActivityAt,
