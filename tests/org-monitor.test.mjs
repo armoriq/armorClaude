@@ -233,5 +233,10 @@ test("a session with a cached policy starts without waiting on the profile pull,
   await hook({ hook_event_name: "SessionStart", source: "startup" });
   const cachedMs = Date.now() - started;
   assert.ok(cachedMs < 2_000, `the cached session took ${cachedMs} ms`);
+  assert.deepEqual(
+    backend.requests.filter((r) => r.route.includes(" /mcp/")),
+    [],
+    "the plugin calls no /mcp route"
+  );
   hang = false;
 });

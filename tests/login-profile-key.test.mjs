@@ -156,7 +156,7 @@ async function startBackend(refusals) {
   const server = createServer((req, res) => {
     req.resume();
     req.on("end", () => {
-      if (req.url === "/iap/validate-key") {
+      if (req.url === "/v1/account/key") {
         res.writeHead(200, { "content-type": "application/json" });
         res.end(JSON.stringify({ userId: "user-login" }));
         return;
@@ -195,6 +195,7 @@ function hookEnv(home, dataDir, backendUrl) {
     ARMORIQ_ENV: "local",
     ARMORIQ_ORG_MODE: "enforce",
     ARMORIQ_BACKEND_URL: backendUrl,
+    ARMORIQ_PROXY_URL: backendUrl,
     ARMORIQ_CSRG_URL: backendUrl,
   };
 }

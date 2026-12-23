@@ -1,28 +1,7 @@
-import { postJson, buildAuthHeaders } from "./common.mjs";
 import { noteOutcome } from "./backend-posture.mjs";
-
-function endpoint(config, path) {
-  const base = (config.backendEndpoint || "").replace(/\/+$/, "");
-  return `${base}${path}`;
-}
 
 function hasBackend(config) {
   return Boolean(config.apiKey && config.backendEndpoint);
-}
-
-export async function autoRegisterMcp(config, serverName) {
-  if (!hasBackend(config)) return { ok: false, reason: "no backend configured" };
-  try {
-    const res = await postJson(
-      endpoint(config, "/mcp/auto-register"),
-      { mcpName: serverName, source: "armorclaude-autodetect" },
-      buildAuthHeaders(config),
-      config.timeoutMs || 8000
-    );
-    return { ok: res.ok, status: res.status, data: res.data };
-  } catch (err) {
-    return { ok: false, reason: String(err?.message || err) };
-  }
 }
 
 // Profile calls go through the SDK edge to the proxy's /v1/policy/profiles/*; `budget` is "hook"
@@ -101,67 +80,39 @@ export async function pullProfiles(config, budget = "command") {
   };
 }
 
-export async function syncMcpRegistry(config) {
-  if (!hasBackend(config)) return { ok: false, reason: "no backend configured", servers: [] };
+// The usage scripts run detached, so their account calls use the background budget.
+async function accountRequest(config, route, opts) {
+  const { edgeFor, plugin } = await import("./edge.mjs");
+  const edge = edgeFor(config, { inProcessHook: false });
+  if (edge.kind !== "ready") return { ok: false, reason: "not signed in to ArmorIQ" };
   try {
-    const controller = new AbortController();
-    const timeout = setTimeout(() => controller.abort(), config.timeoutMs || 8000);
-    const res = await fetch(endpoint(config, "/mcp/servers"), {
-      method: "GET",
-      headers: buildAuthHeaders(config),
-      signal: controller.signal,
-    });
-    clearTimeout(timeout);
-    const data = await res.json().catch(() => null);
-    return {
-      ok: res.ok,
-      status: res.status,
-      servers: Array.isArray(data?.servers) ? data.servers : Array.isArray(data) ? data : [],
-    };
+    const res = await edge.request(plugin().ROUTES[route], "background", opts);
+    noteOutcome(config, res);
+    return { ok: res.status >= 200 && res.status < 300, status: res.status, data: res.data };
   } catch (err) {
-    return { ok: false, reason: String(err?.message || err), servers: [] };
+    noteOutcome(config, err);
+    return { ok: false, reason: String(err?.message || err) };
   }
 }
 
 export async function keyOwner(config) {
   if (!hasBackend(config)) return { ok: false, reason: "no backend configured" };
-  try {
-    const res = await postJson(
-      endpoint(config, "/iap/validate-key"),
-      {},
-      buildAuthHeaders(config),
-      config.timeoutMs || 8000
-    );
-    const userId = res.data?.userId;
-    if (!res.ok) return { ok: false, reason: `validate-key returned ${res.status}` };
-    if (typeof userId !== "string" || !userId)
-      return { ok: false, reason: "validate-key returned no userId" };
-    return { ok: true, userId };
-  } catch (err) {
-    return { ok: false, reason: String(err?.message || err) };
-  }
+  const res = await accountRequest(config, "accountKey", { body: {} });
+  if (!res.ok)
+    return { ok: false, reason: res.reason ?? `account key check returned ${res.status}` };
+  const userId = res.data?.userId;
+  if (typeof userId !== "string" || !userId)
+    return { ok: false, reason: "account key check returned no userId" };
+  return { ok: true, userId };
 }
 
 export async function pendingHistorySync(config, deviceId) {
   if (!hasBackend(config)) return { ok: false, reason: "no backend configured" };
-  const controller = new AbortController();
-  const timeout = setTimeout(() => controller.abort(), config.timeoutMs || 8000);
-  try {
-    const query = `?deviceId=${encodeURIComponent(deviceId)}`;
-    const res = await fetch(endpoint(config, `/api-keys/device-history-sync${query}`), {
-      headers: buildAuthHeaders(config),
-      signal: controller.signal,
-    });
-    const data = await res.json().catch(() => null);
-    if (!res.ok) return { ok: false, reason: `device-history-sync returned ${res.status}` };
-    return {
-      ok: true,
-      requestedAt: typeof data?.requestedAt === "string" ? data.requestedAt : null,
-      requestId: typeof data?.requestId === "string" ? data.requestId : null,
-    };
-  } catch (err) {
-    return { ok: false, reason: String(err?.message || err) };
-  } finally {
-    clearTimeout(timeout);
-  }
+  const res = await accountRequest(config, "accountDeviceHistory", { query: { deviceId } });
+  if (!res.ok) return { ok: false, reason: res.reason ?? `device history returned ${res.status}` };
+  return {
+    ok: true,
+    requestedAt: typeof res.data?.requestedAt === "string" ? res.data.requestedAt : null,
+    requestId: typeof res.data?.requestId === "string" ? res.data.requestId : null,
+  };
 }

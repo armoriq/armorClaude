@@ -44,8 +44,8 @@ export function backend() {
         res.writeHead(status, { "content-type": "application/json" });
         res.end(JSON.stringify(data));
       };
-      if (req.url === "/iap/validate-key") return reply(200, { userId: USER });
-      if (req.url.startsWith("/api-keys/device-history-sync"))
+      if (req.url === "/v1/account/key") return reply(200, { userId: USER });
+      if (req.url.startsWith("/v1/account/device-history"))
         return reply(200, { requestId: b.requestId, requestedAt: b.requestId && isoAgo(0) });
       if (req.url === "/dashboard/token-usage/stream")
         return reply(200, { generation: b.generation });
@@ -176,6 +176,7 @@ export function env(h, url, daemon) {
     ARMORCLAUDE_POLICY_FILE: path.join(dataDir, "policy.json"),
     ARMORIQ_ENV: "local",
     ARMORIQ_BACKEND_URL: url,
+    ARMORIQ_PROXY_URL: url,
     ARMORIQ_CSRG_URL: url,
     ARMORIQ_DEVICE_ID_PATH: path.join(h, "device-id"),
   };

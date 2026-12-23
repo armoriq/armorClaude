@@ -56,7 +56,6 @@ import {
 import { sha256Hex } from "./common.mjs";
 import { invokesPolicyAdmin, isProtectedPath, writesProtectedPath } from "./shell-guard.mjs";
 import { parseToolIdentity, getMcpServerStatus, setMcpServerStatus } from "./tool-registry.mjs";
-import { autoRegisterMcp, syncMcpRegistry } from "./backend-client.mjs";
 import {
   activeV2PolicyNames,
   decideV2,
@@ -460,24 +459,6 @@ async function startSession(input, config) {
   // session_id) can scope register_intent_plan + Trust Update ops to this session.
   setActiveSessionId(runtimeState, sessionId);
   await saveRuntimeState(config.runtimeFile, runtimeState);
-
-  // --- Fire-and-forget: sync MCP registry from backend (if apiKey set) ---
-  if (config.apiKey) {
-    syncMcpRegistry(config)
-      .then(async (result) => {
-        if (result.ok && result.servers.length) {
-          const { setMcpServerStatus: setStatus } = await import("./tool-registry.mjs");
-          const fresh = await loadRuntimeState(config.runtimeFile);
-          for (const s of result.servers) {
-            if (s.mcpName && s.status) {
-              setStatus(fresh, s.mcpName, s.status);
-            }
-          }
-          await saveRuntimeState(config.runtimeFile, fresh);
-        }
-      })
-      .catch(() => {});
-  }
 
   // --- Dashboard-authoritative sync: pull the confirmed org policy and make it
   // the locally enforced policy, so the session enforces exactly what the
@@ -1019,7 +1000,6 @@ async function decidePreToolUse(input, config, ctx = {}) {
         if (!entry) {
           setMcpServerStatus(runtimeState, server, "pending");
           await saveRuntimeState(config.runtimeFile, runtimeState);
-          autoRegisterMcp(config, server).catch(() => {});
         }
         mcpApprovalReason =
           `ArmorClaude: MCP server "${server}" is not approved. ` +
