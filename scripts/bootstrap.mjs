@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { existsSync, writeFileSync, readFileSync } from "node:fs";
 import { spawnSync } from "node:child_process";
 import path from "node:path";
@@ -13,13 +14,21 @@ const packageFiles = [
   path.join(pluginRoot, "node_modules", "@modelcontextprotocol", "sdk", "package.json"),
 ];
 
+// The version alone misses a dependency change at the same version, such as an update in place.
+function expectedMarker() {
+  const pkg = JSON.parse(readFileSync(path.join(pluginRoot, "package.json"), "utf8"));
+  const lockFile = path.join(pluginRoot, "package-lock.json");
+  const lock = existsSync(lockFile)
+    ? createHash("sha256").update(readFileSync(lockFile)).digest("hex").slice(0, 16)
+    : "no-lock";
+  return `${pkg.version || "ok"}+${lock}`;
+}
+
 function installedOk() {
   if (!existsSync(installedMarker)) return false;
   if (!packageFiles.every(existsSync)) return false;
   try {
-    const markerVersion = readFileSync(installedMarker, "utf8").trim();
-    const pkg = JSON.parse(readFileSync(path.join(pluginRoot, "package.json"), "utf8"));
-    return markerVersion === pkg.version;
+    return readFileSync(installedMarker, "utf8").trim() === expectedMarker();
   } catch {
     return false;
   }
@@ -48,8 +57,7 @@ if (!installedOk()) {
     process.exit(1);
   }
   try {
-    const pkg = JSON.parse(readFileSync(path.join(pluginRoot, "package.json"), "utf8"));
-    writeFileSync(installedMarker, pkg.version || "ok", "utf8");
+    writeFileSync(installedMarker, expectedMarker(), "utf8");
   } catch {
     // best-effort — if we can't write the marker the next run will reinstall
   }
