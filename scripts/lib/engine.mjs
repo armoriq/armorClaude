@@ -26,24 +26,23 @@ import {
   checkToolAgainstPlan,
   extractAllowedActions,
   findPlanStepIndices,
-  getSdkClient,
   planCheckDenial,
   resolvePlan,
 } from "./intent.mjs";
 import { keeperRequest } from "./keeper-session.mjs";
-import { createIapService, reanchorViaSdk, revokeViaSdk } from "./iap-service.mjs";
+import { createIapService } from "./iap-service.mjs";
 import { PolicyFileError, computePolicyHash, evaluatePolicy, loadPolicyState } from "./policy.mjs";
 import { normalizePolicyIr } from "./policy-ir.mjs";
 import { INTENT_PLAN_FORMAT, INTENT_PLAN_ZOD, normalizeIntentPlan } from "./intent-schema.mjs";
 import { extractPlanJsonBlock, parsePlanFile, resolvePlanFilePath } from "./planner.mjs";
 import { localOnly, notSignedIn, withBackendPosture } from "./config.mjs";
 import { capabilityOf } from "./backend-posture.mjs";
-import { readJson, writePrivateFile } from "./fs-store.mjs";
+import { sessionToken } from "./trust-ops.mjs";
+import { appendPrivateFileSync, readJson, writePrivateFile } from "./fs-store.mjs";
 import { stat, unlink } from "node:fs/promises";
 import path from "node:path";
 import { homedir } from "node:os";
 import {
-  appendTrustOp,
   getSession,
   loadRuntimeState,
   planCheckFile,
@@ -1047,76 +1046,18 @@ async function decidePreToolUse(input, config, ctx = {}) {
   if (pending && (pending.tokenRaw || pending.plan)) {
     const pendingPolicyState = await loadPolicyState(config.policyFile);
     const pendingPolicyHash = computePolicyHash(pendingPolicyState.policy);
-    // Sign the ReAnchor delta before overwriting the cached plan, or the
-    // audit log shows orphan Commits.
-    if (config.autoReanchor && pending.plan) {
-      const priorSession = getSession(runtimeState, sessionId);
-      const priorTokenRaw = priorSession?.intentTokenRaw;
-      const priorPlan = priorSession?.plan;
-      if (priorTokenRaw && priorPlan) {
-        const localPriorHash = sha256Hex(JSON.stringify(priorPlan));
-        const localNextHash = sha256Hex(JSON.stringify(pending.plan));
-        if (localPriorHash !== localNextHash) {
-          let priorTokenObj;
-          try {
-            priorTokenObj = JSON.parse(priorTokenRaw);
-          } catch {
-            priorTokenObj = null;
-          }
-          if (priorTokenObj) {
-            const canonicalPriorHash =
-              priorTokenObj?.planHash || priorTokenObj?.rawToken?.token?.plan_hash || "";
-            // The local sha256 differs from the CSRG canonical hash and cannot be
-            // matched against backend trust_deltas, so prefer the token's planHash.
-            let canonicalNextHash = "";
-            if (pending.tokenRaw && typeof pending.tokenRaw === "string") {
-              try {
-                const pendingTokenObj = JSON.parse(pending.tokenRaw);
-                canonicalNextHash =
-                  pendingTokenObj?.planHash || pendingTokenObj?.rawToken?.token?.plan_hash || "";
-              } catch {
-                // ignore — fall through to localNextHash below
-              }
-            }
-            const result = await reanchorViaSdk({
-              getClient: getSdkClient,
-              config,
-              intentToken: priorTokenObj,
-              updatedPlan: pending.plan,
-              reason: "armorclaude:plan-delta",
-            });
-            appendTrustOp(runtimeState, sessionId, {
-              operation: "ReAnchor",
-              trustId: result.trustId,
-              fromHash: result.fromHash || canonicalPriorHash || localPriorHash,
-              toHash: result.toHash || canonicalNextHash || localNextHash,
-              reason: "plan delta detected at PreToolUse",
-              ok: result.ok,
-            });
-            debugLog(
-              config,
-              `[trust] auto-reanchor ${result.ok ? "ok" : "failed"} prior=${localPriorHash.slice(0, 12)} new=${localNextHash.slice(0, 12)} trustId=${result.trustId || "n/a"}`
-            );
-            if (!result.ok) {
-              debugLog(
-                config,
-                `[trust] reanchor error: ${result.error || "unknown"}${result.status ? ` status=${result.status}` : ""}${result.body ? ` body=${JSON.stringify(result.body).slice(0, 300)}` : ""}`
-              );
-            }
-          }
-        }
-      }
-    }
-
+    // A new plan on an active token is re-anchored by the daemon's keeper (keeperRequest below).
+    // A plan from register_intent_plan has no token (the keeper mints), so the session's token
+    // stays until the keeper replaces it.
+    const pendingToken =
+      pending.tokenRaw && pending.intentPolicyCompilerVersion === INTENT_POLICY_COMPILER_VERSION
+        ? { intentTokenRaw: pending.tokenRaw, expiresAt: pending.expiresAt }
+        : {};
     upsertSession(runtimeState, sessionId, {
-      intentTokenRaw:
-        pending.intentPolicyCompilerVersion === INTENT_POLICY_COMPILER_VERSION
-          ? pending.tokenRaw || ""
-          : "",
+      ...pendingToken,
       plan: pending.plan,
       planCaptured: false,
       allowedActions: Array.isArray(pending.allowedActions) ? pending.allowedActions : [],
-      expiresAt: pending.expiresAt,
       policyHash: pending.policyHash || pendingPolicyHash,
       intentPolicyCompilerVersion: INTENT_POLICY_COMPILER_VERSION,
     });
@@ -1220,10 +1161,13 @@ async function decidePreToolUse(input, config, ctx = {}) {
   // With no token yet, the daemon's keeper mints one for the session's plan; this call decides on
   // that plan and never waits for the mint. A session with no plan (Monitor, capture) gets a
   // one-step plan of this call.
-  if (!intentTokenRaw && config.apiKey && !(allowAll && session.intentRequestFailed)) {
-    const plan = isPlainObject(localPlan)
-      ? localPlan
+  const keeperPlan = isPlainObject(localPlan)
+    ? localPlan
+    : intentTokenRaw
+      ? null
       : resolvePlan({ toolName, toolInput, prompt: session.lastPrompt, mcpName: config.mcpName });
+  if (keeperPlan && config.apiKey && !(allowAll && session.intentRequestFailed)) {
+    const plan = keeperPlan;
     const keeper = keeperRequest(session, plan, {
       policy: policyState.policy,
       policyHash: currentPolicyHash,
@@ -1591,29 +1535,13 @@ export async function handleSessionEnd(input, config) {
 
   // Revoke at session end so the token cannot outlive the session.
   if (config.autoRevokeOnEnd && session?.intentTokenRaw) {
-    if (!Number.isFinite(session.expiresAt) || session.expiresAt > nowEpochSeconds()) {
-      let intentToken = null;
-      try {
-        intentToken = JSON.parse(session.intentTokenRaw);
-      } catch {
-        intentToken = null;
-      }
-      // Started, not awaited: Claude Code cancels a SessionEnd hook after about 1.5 s, and a revoke
-      // round trip to the backend can take that long. The daemon finishes it after replying.
-      revokeViaSdk({
-        getClient: getSdkClient,
-        config,
-        intentToken,
-        reason: "armorclaude:session-ended",
-        cascade: false,
-      })
-        .then((result) =>
-          debugLog(
-            config,
-            `[trust] session-end revoke ${result.ok ? "ok" : "failed"} trustId=${result.trustId || "n/a"}`
-          )
-        )
-        .catch(() => undefined);
+    const token = sessionToken(session);
+    if (token && (!Number.isFinite(session.expiresAt) || session.expiresAt > nowEpochSeconds())) {
+      // The daemon sends it: a SessionEnd hook is cancelled after about 1.5 s and may not wait.
+      appendPrivateFileSync(
+        path.join(config.dataDir, "revoke-requests.jsonl"),
+        `${JSON.stringify({ token, reason: "armorclaude:session-ended" })}\n`
+      );
     }
   }
 

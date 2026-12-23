@@ -3,7 +3,15 @@
 // or simultaneous hooks lose each other's read-modify-write updates.
 
 import { createServer } from "node:net";
-import { readFileSync, readdirSync, rmSync, unlinkSync, existsSync, chmodSync } from "node:fs";
+import {
+  chmodSync,
+  existsSync,
+  readFileSync,
+  readdirSync,
+  renameSync,
+  rmSync,
+  unlinkSync,
+} from "node:fs";
 import path from "node:path";
 import { REQUEST_CONFIG_KEYS, loadConfig, loginEnforcement } from "./lib/config.mjs";
 import { daemonSocketPath, prepareDaemonSocketDir } from "./lib/daemon-socket.mjs";
@@ -12,6 +20,7 @@ import { LOGIN_TAG, createAuditWal, loginTag } from "./lib/audit-wal.mjs";
 import { edgeFor, plugin } from "./lib/edge.mjs";
 import { noteOutcome } from "./lib/backend-posture.mjs";
 import { runtimeSessionStore } from "./lib/session-store.mjs";
+import { sendQueuedRevokes } from "./lib/trust-ops.mjs";
 import { ensurePrivateDirSync, writePrivateFileSync } from "./lib/fs-store.mjs";
 import { appendDaemonLog, capDaemonLog, daemonLogPath } from "./lib/daemon-log.mjs";
 import {
@@ -255,6 +264,26 @@ async function revalidateBundles() {
 }
 setInterval(() => void revalidateBundles(), BUNDLE_REVALIDATE_MS).unref();
 
+// SessionEnd queues its revoke here; the file is taken whole, so a request is sent once.
+function takeRevokeRequests(cfg) {
+  const file = path.join(cfg.dataDir, "revoke-requests.jsonl");
+  const taken = `${file}.${process.pid}`;
+  try {
+    renameSync(file, taken);
+  } catch {
+    return [];
+  }
+  const lines = readFileSync(taken, "utf8").split("\n").filter(Boolean);
+  rmSync(taken, { force: true });
+  return lines.flatMap((line) => {
+    try {
+      return [JSON.parse(line)];
+    } catch {
+      return [];
+    }
+  });
+}
+
 // The SDK keeper mints, refreshes and re-anchors each login's session tokens here, so no hook
 // waits on a mint. It works only on sessions a hook marked for it.
 const KEEPER_TICK_MS = 5_000;
@@ -274,6 +303,7 @@ function tickKeepers() {
         })
         .catch((err) => [err]);
       for (const err of errors) noteOutcome(cfg, err);
+      await sendQueuedRevokes(cfg, takeRevokeRequests(cfg)).catch(() => undefined);
     }
   })().finally(() => (keeperRun = null));
   return keeperRun;
