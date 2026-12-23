@@ -4,6 +4,12 @@ Changes to the ArmorClaude plugin, newest first. A stable install picks up code 
 
 ## [Unreleased]
 
+## [0.3.0] - 2026-12-24
+
+- fix: in Quiet and Show in chat, an `/armor` command answers instead of reaching the model (#625)
+- fix: an update in place that changes the lockfile reinstalls dependencies, so it cannot keep SDK 0.8 (#422)
+- fix: with two logins, each session is minted and revoked with its own login's key (#628)
+- fix: after a login change, a session is minted again under the new key, and its session-end revoke goes out with the key that minted it (#636, #637)
 - feat: every ArmorIQ call goes through `@armoriq/sdk` 1.1 and the ArmorIQ proxy; 0.8 is no longer a dependency, and a lint rule keeps network calls out of the plugin's own code (#563)
 - feat: hooks no longer wait on a token: the daemon mints, refreshes and re-anchors in the background, and a held call is one check that files its approval request (#558, #559, #560, #585)
 - feat: SessionStart starts at once when the org's policy is already on this machine (#561)
