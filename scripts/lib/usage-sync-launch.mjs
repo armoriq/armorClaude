@@ -3,7 +3,14 @@ import { closeSync, readFileSync, statSync } from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { deviceIdentity } from "./device.mjs";
-import { ensurePrivateDirSync, openPrivateSync, writePrivateFileSync } from "./fs-store.mjs";
+import {
+  ensurePrivateDirSync,
+  isAlive,
+  openPrivateSync,
+  writePrivateFileSync,
+} from "./fs-store.mjs";
+
+export { isAlive };
 import { claudeConfigDir } from "./claude-paths.mjs";
 import { isSessionId, liveDir, liveTranscript, projectsDir } from "./live-usage.mjs";
 import { turnStore } from "./turn-latency.mjs";
@@ -18,15 +25,6 @@ const LOG_MAX_BYTES = 1024 * 1024;
 const SCRIPTS = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const LIVE_SCRIPT = path.join(SCRIPTS, "usage-live.mjs");
 const WORKER_SCRIPT = path.join(SCRIPTS, "usage-worker.mjs");
-
-export function isAlive(pid) {
-  try {
-    process.kill(pid, 0);
-    return true;
-  } catch (err) {
-    return err?.code === "EPERM";
-  }
-}
 
 function lockHeld(lockPath) {
   try {
