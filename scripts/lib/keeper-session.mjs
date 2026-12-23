@@ -1,5 +1,21 @@
+import path from "node:path";
+import { loginTag } from "./audit-wal.mjs";
 import { plugin } from "./edge.mjs";
+import { appendPrivateFileSync } from "./fs-store.mjs";
 import { compilePolicyForSdkIntent } from "./policy-compiler.mjs";
+
+/** The login a hook's keeper record and revoke line belong to, so the daemon serves each with its own key. */
+export const keeperLogin = (config) =>
+  config?.apiKey ? loginTag(config.backendEndpoint, config.apiKey) : undefined;
+
+/** SessionEnd queues its revoke for the daemon, since the hook is cancelled after about 1.5 s. */
+export function queueRevoke(config, token, reason) {
+  const login = keeperLogin(config);
+  appendPrivateFileSync(
+    path.join(config.dataDir, "revoke-requests.jsonl"),
+    `${JSON.stringify({ token, reason, ...(login ? { login } : {}) })}\n`
+  );
+}
 
 // A session working on this plan, or refused for it as too large, needs no new mint.
 const SETTLED = new Set(["pending", "active", "pending_reanchor", "too_large"]);
@@ -10,7 +26,7 @@ const SETTLED = new Set(["pending", "active", "pending_reanchor", "too_large"]);
  * active token becomes a re-anchor; after a revoke it starts a new mint. `force` (a policy or key
  * change) mints again for the same plan.
  */
-export function keeperRequest(session, plan, { policy, policyHash, force = false } = {}) {
+export function keeperRequest(session, plan, { policy, policyHash, force = false, login } = {}) {
   const planHash = plugin().planHashOf(plan);
   const current = session?.keeper;
   const state = current?.state;
@@ -18,10 +34,12 @@ export function keeperRequest(session, plan, { policy, policyHash, force = false
     return null;
   const generation = (current?.generation ?? 0) + 1;
   const lastActivityAt = Date.now();
+  const owner = login ? { login } : {};
   if (!force && state?.kind === "active") {
     return {
       generation,
       lastActivityAt,
+      ...owner,
       state: {
         kind: "pending_reanchor",
         plan,
@@ -38,6 +56,7 @@ export function keeperRequest(session, plan, { policy, policyHash, force = false
   return {
     generation,
     lastActivityAt,
+    ...owner,
     state: {
       kind: "pending",
       plan,

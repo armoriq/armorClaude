@@ -1,4 +1,8 @@
+import { readFileSync, readdirSync, renameSync, rmSync } from "node:fs";
+import path from "node:path";
 import { edgeFor, plugin } from "./edge.mjs";
+import { appendPrivateFileSync } from "./fs-store.mjs";
+import { keeperLogin } from "./keeper-session.mjs";
 import { runtimeSessionStore } from "./session-store.mjs";
 
 /** The session's signed token: the keeper's, else one a hook minted before the keeper ran. */
@@ -88,5 +92,53 @@ export async function sendQueuedRevokes(config, requests) {
     await plugin()
       .revoke(ctx, token, reason, { cascade: false })
       .catch(() => undefined);
+  }
+}
+
+const REVOKES = "revoke-requests.jsonl";
+
+function readRevokes(file) {
+  return readFileSync(file, "utf8")
+    .split("\n")
+    .filter(Boolean)
+    .flatMap((line) => {
+      try {
+        return [JSON.parse(line)];
+      } catch {
+        return [];
+      }
+    });
+}
+
+/**
+ * Sends the queued revokes that belong to this login, with its key. The queue is claimed by a
+ * rename and deleted only after its lines were sent, so a daemon that dies mid-send leaves the
+ * claim for the next tick. Another login's lines go back on the queue for that login's tick; a
+ * line whose token has expired is dropped, since there is nothing left to revoke.
+ */
+export async function sendQueuedRevokesFor(config) {
+  const login = keeperLogin(config);
+  const file = path.join(config.dataDir, REVOKES);
+  try {
+    renameSync(file, `${file}.taken-${process.pid}-${Date.now()}`);
+  } catch {
+    // Nothing queued since the last tick.
+  }
+  let claims = [];
+  try {
+    claims = readdirSync(config.dataDir).filter((name) => name.startsWith(`${REVOKES}.taken-`));
+  } catch {
+    return;
+  }
+  const now = Date.now() / 1000;
+  for (const name of claims) {
+    const claim = path.join(config.dataDir, name);
+    const lines = readRevokes(claim).filter((r) => !(r.token?.expiresAt < now));
+    const ours = lines.filter((r) => !r.login || r.login === login);
+    const others = lines.filter((r) => r.login && r.login !== login);
+    await sendQueuedRevokes(config, ours).catch(() => undefined);
+    if (others.length)
+      appendPrivateFileSync(file, others.map((r) => `${JSON.stringify(r)}\n`).join(""));
+    rmSync(claim, { force: true });
   }
 }

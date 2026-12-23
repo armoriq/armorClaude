@@ -29,7 +29,7 @@ import {
   planCheckDenial,
   resolvePlan,
 } from "./intent.mjs";
-import { keeperRequest } from "./keeper-session.mjs";
+import { keeperLogin, keeperRequest, queueRevoke } from "./keeper-session.mjs";
 import { PolicyFileError, computePolicyHash, evaluatePolicy, loadPolicyState } from "./policy.mjs";
 import { normalizePolicyIr } from "./policy-ir.mjs";
 import { INTENT_PLAN_FORMAT, INTENT_PLAN_ZOD, normalizeIntentPlan } from "./intent-schema.mjs";
@@ -37,7 +37,7 @@ import { extractPlanJsonBlock, parsePlanFile, resolvePlanFilePath } from "./plan
 import { localOnly, notSignedIn, withBackendPosture } from "./config.mjs";
 import { capabilityOf } from "./backend-posture.mjs";
 import { sessionToken } from "./trust-ops.mjs";
-import { appendPrivateFileSync, readJson, writePrivateFile } from "./fs-store.mjs";
+import { readJson, writePrivateFile } from "./fs-store.mjs";
 import { existsSync } from "node:fs";
 import { stat, unlink } from "node:fs/promises";
 import path from "node:path";
@@ -1158,6 +1158,7 @@ async function decidePreToolUse(input, config, ctx = {}) {
       policy: policyState.policy,
       policyHash: currentPolicyHash,
       force: forceMint,
+      login: keeperLogin(config),
     });
     if (keeper) {
       upsertSession(runtimeState, sessionId, {
@@ -1356,7 +1357,11 @@ async function handleExitPlanModeCapture(input, sessionId, config) {
         if (config.apiKey) {
           const policyState = await loadPolicyState(config.policyFile);
           const policyHash = computePolicyHash(policyState.policy);
-          const keeper = keeperRequest(session, plan, { policy: policyState.policy, policyHash });
+          const keeper = keeperRequest(session, plan, {
+            policy: policyState.policy,
+            policyHash,
+            login: keeperLogin(config),
+          });
           if (keeper) session.keeper = keeper;
           session.policyHash = policyHash;
           session.intentPolicyCompilerVersion = INTENT_POLICY_COMPILER_VERSION;
@@ -1515,11 +1520,7 @@ export async function handleSessionEnd(input, config) {
   if (config.autoRevokeOnEnd && session?.intentTokenRaw) {
     const token = sessionToken(session);
     if (token && (!Number.isFinite(session.expiresAt) || session.expiresAt > nowEpochSeconds())) {
-      // The daemon sends it: a SessionEnd hook is cancelled after about 1.5 s and may not wait.
-      appendPrivateFileSync(
-        path.join(config.dataDir, "revoke-requests.jsonl"),
-        `${JSON.stringify({ token, reason: "armorclaude:session-ended" })}\n`
-      );
+      queueRevoke(config, token, "armorclaude:session-ended");
     }
   }
 
