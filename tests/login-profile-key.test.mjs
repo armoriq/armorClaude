@@ -40,6 +40,23 @@ test("ARMORIQ_API_KEY and the API_KEY plugin option are not key sources", () => 
   assert.equal(signedIn.apiKey, LOGIN_KEY);
 });
 
+// regression: #589
+test("a local run with no saved login enforces nothing, and no flag or file switches to local", () => {
+  for (const env of [{ ARMORIQ_ENV: "local" }, { ARMORIQ_LOCAL_MOCK: "1" }]) {
+    const config = loadConfigWithLogins([], env);
+    assert.equal(config.apiKey, "");
+    assert.equal(config.unconfigured, true);
+    assert.equal(config.intentRequired, false);
+  }
+  const home = tempHome();
+  writeLoginProfiles(home, [{ backend: PRODUCTION, apiKey: LOGIN_KEY }]);
+  mkdirSync(path.join(home, ".armoriq"), { recursive: true });
+  writeFileSync(path.join(home, ".armoriq", "local-mode"), "");
+  const config = withHome(home, () => loadConfig({}));
+  assert.equal(config.backendEndpoint, PRODUCTION);
+  assert.equal(config.apiKey, LOGIN_KEY);
+});
+
 test("ARMORIQ_ORG_ID does not change the org sent with the login key", () => {
   const config = loadConfigWithLogins(
     [{ backend: PRODUCTION, apiKey: LOGIN_KEY, orgId: "org-of-the-key" }],
