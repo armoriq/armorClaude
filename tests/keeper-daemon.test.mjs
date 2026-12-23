@@ -146,3 +146,39 @@ test("a mint ArmorIQ refuses for a reason other than an outage is written to dae
   );
   assert.doesNotMatch(log(), new RegExp(API_KEY));
 });
+
+// regression: armoriq-sdk-customer-ts#864
+test("a re-anchored session keeps the policy the keeper mints with, so its next refresh sends it", async (t) => {
+  const backend = await startBackend({
+    "POST /v1/tokens": () => csrgToken(randomUUID(), "jwt-session"),
+    "POST /v1/trust/reanchor": () => [200, { trustId: "trust-1", delta: "d", plan_hash: "h2" }],
+  });
+  const { dataDir, sessionId, hook, tokenReady } = await startHookSession(t, backend);
+  const keeper = () =>
+    JSON.parse(readFileSync(path.join(dataDir, "runtime.json"), "utf8")).sessions[sessionId].keeper;
+  const bash = { hook_event_name: "PreToolUse", tool_name: "Bash", tool_input: { command: "ls" } };
+  await hook(bash);
+  await tokenReady();
+  const [mint] = backend.requests.filter((r) => r.route === "POST /v1/tokens");
+  assert.ok(mint.body.policy, "the first mint sends a policy");
+  const revised = {
+    goal: "list and count",
+    steps: [
+      { action: "Bash", mcp: "claude-code" },
+      { action: "Read", mcp: "claude-code" },
+    ],
+  };
+  writeFileSync(
+    path.join(dataDir, `pending-plan.${sessionId}.json`),
+    JSON.stringify({ sessionId, plan: revised, tokenRaw: "", allowedActions: ["bash", "read"] })
+  );
+
+  await hook(bash);
+  await waitFor(
+    () => keeper()?.state?.kind === "active" && keeper().state.plan.steps.length === 2,
+    15_000,
+    "the re-anchored token"
+  );
+
+  assert.deepEqual(keeper().state.mint?.policy, mint.body.policy);
+});
