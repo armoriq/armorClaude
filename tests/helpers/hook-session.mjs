@@ -1,6 +1,6 @@
 import { spawn } from "node:child_process";
 import { randomUUID } from "node:crypto";
-import { existsSync } from "node:fs";
+import { existsSync, readFileSync } from "node:fs";
 import { mkdtemp } from "node:fs/promises";
 import { createServer } from "node:http";
 import os from "node:os";
@@ -53,7 +53,9 @@ export async function startBackend(routes = {}) {
         handler?.(body, req) ??
         (route.startsWith("GET /v1/policy/bundle")
           ? [200, { orgId: "org-test", agents: [] }]
-          : [404, {}]);
+          : route === "POST /v1/tokens"
+            ? csrgToken(randomUUID())
+            : [404, {}]);
       res.writeHead(status, { "content-type": "application/json" });
       res.end(JSON.stringify(reply));
     });
@@ -109,5 +111,35 @@ export async function startHookSession(t, backend, extraEnv = {}) {
       });
       child.stdin.end(JSON.stringify({ session_id: sessionId, ...payload }));
     });
-  return { env, dataDir, sessionId, hook };
+  // The daemon's keeper mints after a hook hands it the plan; this waits until the token is in.
+  const tokenReady = () =>
+    waitFor(
+      () => {
+        try {
+          const file = path.join(dataDir, "runtime.json");
+          return Boolean(
+            JSON.parse(readFileSync(file, "utf8")).sessions?.[sessionId]?.intentTokenRaw
+          );
+        } catch {
+          return false;
+        }
+      },
+      15_000,
+      "the keeper's token"
+    );
+  return { env, dataDir, sessionId, hook, tokenReady };
+}
+
+/** CSRG's /v1/tokens answer for a minted plan, as the daemon's keeper receives it. */
+export function csrgToken(planId, jwt = `jwt-${planId}`) {
+  return [
+    200,
+    {
+      success: true,
+      jwt_token: jwt,
+      plan_id: planId,
+      plan_hash: "plan-hash",
+      expires_at: new Date(Date.now() + 3_600_000).toISOString(),
+    },
+  ];
 }

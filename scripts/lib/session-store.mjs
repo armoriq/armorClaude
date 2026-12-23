@@ -19,6 +19,14 @@ function withKeeperToken(session, apiKey) {
   };
 }
 
+// Hooks note activity in keeperActivityAt, outside the keeper record, so a hook saving its copy of
+// the session never overwrites a token the daemon wrote in between.
+function withActivity(session) {
+  const record = structuredClone(session.keeper);
+  const noted = session.keeperActivityAt ?? 0;
+  return { ...record, lastActivityAt: Math.max(record.lastActivityAt ?? 0, noted) };
+}
+
 /**
  * The SDK keeper's SessionStore over runtime.json: each session's record lives in its `keeper`
  * field, every update runs under runtime.json.lock with the generation check, and no network call
@@ -30,7 +38,7 @@ export function runtimeSessionStore(config) {
   return {
     async read(sessionId) {
       const session = (await loadRuntimeState(file)).sessions[sessionId];
-      return session?.keeper ? structuredClone(session.keeper) : null;
+      return session?.keeper ? withActivity(session) : null;
     },
 
     async update(sessionId, expectedGeneration, next) {
@@ -51,7 +59,7 @@ export function runtimeSessionStore(config) {
     async activeSessions(since) {
       const { sessions } = await loadRuntimeState(file);
       return Object.entries(sessions)
-        .filter(([, session]) => (session.keeper?.lastActivityAt ?? -1) >= since)
+        .filter(([, session]) => session.keeper && withActivity(session).lastActivityAt >= since)
         .map(([id]) => id);
     },
 
