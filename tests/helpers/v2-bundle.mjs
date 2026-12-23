@@ -1,7 +1,7 @@
 import { createServer } from "node:http";
 
 const server = createServer((req, res) => {
-  const bundle = req.method === "GET" && req.url.startsWith("/policy/bundles/current");
+  const bundle = req.method === "GET" && req.url.startsWith("/v1/policy/bundle");
   res.writeHead(bundle ? 200 : 404, { "content-type": "application/json" });
   res.end(JSON.stringify(bundle ? { orgId: "org-test", agents: [] } : {}));
 });

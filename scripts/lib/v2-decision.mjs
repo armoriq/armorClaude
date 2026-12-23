@@ -2,65 +2,37 @@ import { realpathSync } from "node:fs";
 import path from "node:path";
 import { homedir } from "node:os";
 import { shellPathOperands } from "./shell-guard.mjs";
-import { buildAuthHeaders, isPlainObject, normalizeToolName, sha256Hex } from "./common.mjs";
+import { isPlainObject, normalizeToolName, sha256Hex } from "./common.mjs";
 import { enforceCall } from "./backend-client.mjs";
 import { getSdkClient } from "./intent.mjs";
-import { sdkModule } from "./sdk.mjs";
+import { edgeFor, plugin } from "./edge.mjs";
 import { parseToolIdentity } from "./tool-registry.mjs";
 import { loginCommand, statusCommand } from "./config.mjs";
 import {
-  BACKEND_TIMEOUT_MS,
   UNREACHABLE_FOR_MS,
-  backendUnreachable,
   capabilityOf,
   noteBackendStatus,
   noteBackendUnreachable,
   signedOut,
 } from "./backend-posture.mjs";
 
-const caches = new Map();
-
-function bundleCache(config, agentId) {
-  const key = `${config.backendEndpoint} ${agentId} ${sha256Hex(config.apiKey).slice(0, 16)}`;
-  if (!caches.has(key)) {
-    const { PolicyBundleCache } = sdkModule("policy-bundle");
-    if (typeof PolicyBundleCache !== "function") return null;
-    caches.set(
-      key,
-      new PolicyBundleCache(() => ({
-        httpClient: bundleHttpClient(config),
-        backendEndpoint: config.backendEndpoint,
-        apiKey: config.apiKey,
-        agentId,
-      }))
-    );
-  }
-  return caches.get(key);
+function bundleStoreFor(config) {
+  const edge = edgeFor(config, { inProcessHook: true });
+  return edge.kind === "ready" ? plugin().bundleStore(edge, config.dataDir) : null;
 }
 
-function bundleHttpClient(config) {
-  return {
-    async get(url, { params = {}, headers = {} } = {}) {
-      const target = new URL(url);
-      for (const [name, value] of Object.entries(params)) target.searchParams.set(name, value);
-      const controller = new AbortController();
-      const timer = setTimeout(() => controller.abort(), BACKEND_TIMEOUT_MS);
-      try {
-        const res = await fetch(target, {
-          headers: { ...buildAuthHeaders(config), ...headers },
-          signal: controller.signal,
-        }).catch((err) => {
-          noteBackendUnreachable(config);
-          throw err;
-        });
-        noteBackendStatus(config, res.status);
-        const data = res.status === 200 ? await res.json() : undefined;
-        return { status: res.status, data, headers: { etag: res.headers.get("etag") ?? "" } };
-      } finally {
-        clearTimeout(timer);
-      }
-    },
-  };
+// A hook fetches only a bundle that is missing or over 300 s old; the daemon keeps it fresh.
+async function currentRead(config, store, agentId) {
+  const read = store.read(agentId);
+  if (!store.shouldFetchInHook(read)) return read;
+  try {
+    await store.revalidate(agentId, "hook");
+    noteBackendStatus(config, 200);
+  } catch (err) {
+    if (err?.name === "KeyRejectedError") noteBackendStatus(config, 401);
+    else noteBackendUnreachable(config);
+  }
+  return store.read(agentId);
 }
 
 export function v2Call(toolName) {
@@ -79,37 +51,28 @@ export function unreachableReason(config, toolName) {
   );
 }
 
-async function revalidate(cache, config, read) {
-  if (backendUnreachable(config)) return;
-  const { BUNDLE_REVALIDATE_MS } = sdkModule("policy-bundle");
-  if (read && cache.state().status === "current") {
-    cache.refresh(BUNDLE_REVALIDATE_MS).catch(() => {});
-  } else {
-    await cache.refresh(read ? 0 : UNREACHABLE_FOR_MS);
-  }
-}
-
 export function bundlePolicies(agent) {
   if (!agent) return [];
   if (Array.isArray(agent.policies)) return agent.policies;
   return agent.policy ? [{ ...agent.policy, targetType: "agent", status: "active" }] : [];
 }
 
-async function bundleState(config, read, call) {
-  const primary = bundleCache(config, config.policyAgentId);
-  if (!primary) return null;
-  await revalidate(primary, config, read);
-  const state = primary.state();
+async function bundleState(config, call) {
+  const store = bundleStoreFor(config);
+  if (!store) return null;
+  const primary = await currentRead(config, store, config.policyAgentId);
   const legacyId = config.legacyPolicyAgentId;
   const decisive =
-    bundlePolicies(state.agent).length ||
-    state.agent?.inactive ||
-    requiresServerReview(state.agent, call);
-  if (!legacyId || (state.status === "current" && decisive)) return state;
-  const legacy = bundleCache(config, legacyId);
-  await revalidate(legacy, config, read);
-  const legacyState = legacy.state();
-  return legacyState.status === "current" || state.status === "current" ? legacyState : state;
+    primary.status === "cached" &&
+    (bundlePolicies(primary.agent).length ||
+      primary.agent?.inactive ||
+      requiresServerReview(primary.agent, call));
+  if (!legacyId || decisive) return { store, read: primary };
+  const legacy = await currentRead(config, store, legacyId);
+  return {
+    store,
+    read: legacy.status === "cached" || primary.status === "cached" ? legacy : primary,
+  };
 }
 
 let policyIr;
@@ -121,9 +84,9 @@ async function loadPolicyIr() {
 export async function activeV2PolicyNames(config) {
   if (!config.apiKey || signedOut(config)) return [];
   try {
-    const state = await bundleState(config, true);
-    if (state?.status !== "current") return null;
-    return bundlePolicies(state.agent)
+    const state = await bundleState(config);
+    if (state?.read.status !== "cached") return null;
+    return bundlePolicies(state.read.agent)
       .filter((p) => p.status === "active")
       .map((p) => p.name);
   } catch {
@@ -139,8 +102,7 @@ export const orgModeUnknownReason = () =>
 
 export async function decideV2(config, toolName, toolArgs, workspace) {
   const ir = await loadPolicyIr();
-  const { PolicyBundleCache } = sdkModule("policy-bundle");
-  if (typeof PolicyBundleCache !== "function" || typeof ir?.evaluate !== "function") {
+  if (typeof ir?.evaluate !== "function") {
     return {
       allowed: false,
       action: "block",
@@ -154,27 +116,26 @@ export async function decideV2(config, toolName, toolArgs, workspace) {
     userEmail: config.userEmail || undefined,
     workspace,
   };
-  const state = await bundleState(config, read, call);
+  const state = await bundleState(config, call);
   if (signedOut(config)) {
     if (read) return { allowed: true, action: "allow", reason: "signed_out" };
     return { allowed: false, action: "block", code: "signed_out", reason: signedOutReason(config) };
   }
-  if (backendUnreachable(config)) {
-    if (!read) {
-      return {
-        allowed: false,
-        action: "block",
-        code: "backend_unreachable",
-        reason: unreachableReason(config, toolName),
-      };
-    }
-    if (state.status !== "current") {
-      return { allowed: true, action: "allow", reason: "backend_unreachable" };
-    }
+  if (!state) return block("policy-bundle-unavailable");
+  if (!read && state.store.writesBlocked(state.read)) {
+    return {
+      allowed: false,
+      action: "block",
+      code: "backend_unreachable",
+      reason: unreachableReason(config, toolName),
+    };
   }
-  if (state.status === "unavailable") return block("policy-bundle-unavailable");
-  if (state.status === "stale") return block("policy-bundle-stale");
-  return decideFromBundle(ir, state.agent, call);
+  if (state.read.status === "missing") {
+    return read
+      ? { allowed: true, action: "allow", reason: "backend_unreachable" }
+      : block("policy-bundle-unavailable");
+  }
+  return decideFromBundle(ir, state.read.agent, call);
 }
 
 export function decideFromBundle(ir, agent, call) {

@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { existsSync, readFileSync } from "node:fs";
+import { existsSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { createServer } from "node:http";
 import path from "node:path";
 import { loginTag } from "../scripts/lib/audit-wal.mjs";
@@ -24,9 +24,9 @@ async function switchableBackend() {
         res.end(JSON.stringify(body));
       };
       if (backend.mode === "503") return reply(503, { message: "down" });
-      if (backend.mode === "401") return reply(401, { message: "Invalid or expired API key" });
-      if (route.startsWith("GET /policy/bundles/current"))
-        return reply(200, { orgId: "o", agents: [] });
+      if (backend.mode === "401")
+        return reply(401, { code: "key_rejected", message: "Invalid or expired API key" });
+      if (route.startsWith("GET /v1/policy/bundle")) return reply(200, { orgId: "o", agents: [] });
       if (route === "POST /v1/audit") {
         const { rows } = JSON.parse(Buffer.concat(chunks).toString("utf8"));
         auditRows.push(...rows);
@@ -188,4 +188,37 @@ test("a 401 signs the plugin out, blocks calls that change things with a sign-in
     "a signed-out plugin still called the backend"
   );
   assert.deepEqual(queuedRows(dataDir, backend), []);
+});
+
+function ageBundles(dataDir, byMs) {
+  const root = path.join(dataDir, "bundles");
+  for (const login of readdirSync(root)) {
+    for (const name of readdirSync(path.join(root, login))) {
+      const file = path.join(root, login, name);
+      const bundle = JSON.parse(readFileSync(file, "utf8"));
+      writeFileSync(file, JSON.stringify({ ...bundle, confirmedAt: bundle.confirmedAt - byMs }));
+    }
+  }
+}
+
+// regression: #557
+test("after one good bundle a write runs with no backend call, and blocks once the bundle is old and the backend is down", async (t) => {
+  const backend = await switchableBackend();
+  const { hook, dataDir } = await startHookSession(t, backend);
+  const pre = (tool_name, tool_input) =>
+    hook({ hook_event_name: "PreToolUse", tool_name, tool_input });
+  const bundleFetches = () =>
+    backend.requests.filter((route) => route.startsWith("GET /v1/policy/bundle")).length;
+
+  assert.equal(decisionOf(await pre("Bash", { command: "ls" })), "allow");
+  backend.mode = "503";
+  const fetched = bundleFetches();
+  assert.equal(decisionOf(await pre("Bash", { command: "ls" })), "allow");
+  assert.equal(bundleFetches(), fetched, "a fresh bundle is read from disk");
+
+  ageBundles(dataDir, 301_000);
+  const blocked = await pre("Bash", { command: "ls" });
+  assert.equal(decisionOf(blocked), "deny", JSON.stringify(blocked));
+  assert.match(reasonOf(blocked), /backend_unreachable/);
+  assert.equal(decisionOf(await pre("Read", { file_path: "/tmp/x.txt" })), "allow");
 });
