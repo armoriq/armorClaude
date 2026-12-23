@@ -1,5 +1,4 @@
 import { createHash } from "node:crypto";
-import { sdkModule } from "./sdk.mjs";
 
 export function isPlainObject(value) {
   return Boolean(value) && typeof value === "object" && !Array.isArray(value);
@@ -168,43 +167,4 @@ export function readString(value) {
 
 export function sha256Hex(value) {
   return createHash("sha256").update(value).digest("hex");
-}
-
-export async function postJson(url, payload, headers, timeoutMs) {
-  const controller = new AbortController();
-  const timeout = setTimeout(() => controller.abort(), timeoutMs);
-  try {
-    const response = await fetch(url, {
-      method: "POST",
-      headers,
-      body: JSON.stringify(payload),
-      signal: controller.signal,
-    });
-    const text = await response.text();
-    let data = null;
-    if (text) {
-      try {
-        data = JSON.parse(text);
-      } catch {
-        data = null;
-      }
-    }
-    return { ok: response.ok, status: response.status, text, data };
-  } finally {
-    clearTimeout(timeout);
-  }
-}
-
-export function buildAuthHeaders(config) {
-  const headers = {
-    "Content-Type": "application/json",
-    ...sdkModule("client_identity").clientHeaders(config.client),
-    // conmap-auto serves older clients an allow-all stand-in while the org is in Monitor; this one runs Monitor itself.
-    "X-ArmorIQ-Monitor-Aware": "1",
-  };
-  if (config.apiKey) {
-    headers.Authorization = `Bearer ${config.apiKey}`;
-    headers["x-api-key"] = config.apiKey;
-  }
-  return headers;
 }

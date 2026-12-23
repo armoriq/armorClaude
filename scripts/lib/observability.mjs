@@ -7,6 +7,7 @@ import { fileURLToPath } from "node:url";
 import { sanitizeParams, redactSecrets } from "./common.mjs";
 import { signedOut } from "./backend-posture.mjs";
 import { appendDaemonLog } from "./daemon-log.mjs";
+import { edgeFor } from "./edge.mjs";
 import { DECISION_CODE } from "./hook-output.mjs";
 import { loginCutoff } from "./live-usage.mjs";
 import { LEASE_MISS_TTL_MS, obsLeaseMiss, obsLeaseStore } from "./obs-lease-store.mjs";
@@ -41,7 +42,7 @@ import {
 } from "./obs-usage-calls.mjs";
 import { markReloginRequired } from "./relogin.mjs";
 
-const { ArmorIQTelemetryRuntime, OtelSession, recordUsageCallSpans } = armoriqSdk;
+const { ArmorIQTelemetryRuntime, OtelSession, computeCostUsd } = armoriqSdk;
 
 const HOOK_LEASE_WAIT_MS = 1_500;
 const REPLAY_SESSIONS = 16;
@@ -147,10 +148,20 @@ function dataDirOptions(config, entry, leaseStore = leaseStoreFor(config)) {
   return entry ? { ...options, spanSink: spoolSink(config, entry) } : options;
 }
 
+// The lease and spans go to the proxy the SDK pairs with the login origin the lease and spool are
+// bound to; an origin with no known pair serves them itself.
+function proxyFor(config) {
+  if (config.proxyEndpoint) return config.proxyEndpoint;
+  const login = { ...config, backendEndpoint: config.observabilityEndpoint };
+  const edge = edgeFor(login, { inProcessHook: !shipping });
+  return (edge.kind === "ready" && edge.endpoints.proxy) || config.observabilityEndpoint;
+}
+
 function runtimeOptionsFor(config, entry, leaseStore) {
   const sdkVersion = typeof armoriqSdk.VERSION === "string" ? armoriqSdk.VERSION : "unknown";
   const runtimeOptions = {
     backendEndpoint: config.observabilityEndpoint,
+    proxyEndpoint: proxyFor(config),
     apiKey: config.apiKey,
     sdkVersion,
     client: config.client,
@@ -369,8 +380,10 @@ function runInBackground(script, input) {
   child.unref();
 }
 
-function fetchLeaseInBackground({ dataDir, observabilityEndpoint, apiKey, client }) {
-  runInBackground(LEASE_FETCHER, { dataDir, observabilityEndpoint, apiKey, client });
+function fetchLeaseInBackground(config) {
+  const { dataDir, observabilityEndpoint, apiKey, client } = config;
+  const proxyEndpoint = proxyFor(config);
+  runInBackground(LEASE_FETCHER, { dataDir, observabilityEndpoint, proxyEndpoint, apiKey, client });
 }
 
 export async function obsFetchLease(config) {
@@ -384,6 +397,7 @@ async function shipSpoolInBackground(config, binding) {
   runInBackground(SPOOL_SHIPPER, {
     dataDir,
     observabilityEndpoint,
+    proxyEndpoint: proxyFor(config),
     apiKey,
     observabilityProduct,
     client,
@@ -858,4 +872,41 @@ export async function obsFlush(sessionId, config) {
     await safeObsAsync(() => shipSpoolInBackground(config, spooledHere));
   journaledHere = false;
   spooledHere = null;
+}
+
+// One gen_ai.chat span per call, ending at the call's time. The span id comes from the call's key,
+// so recording the same calls again under the same root keeps one row each (0.8.24 token_usage.ts).
+async function recordUsageCallSpans(calls, otel) {
+  if (!otel) return;
+  for (const call of calls) {
+    await otel.recordModel(
+      call.model,
+      modelUsageValues(call),
+      call.timestampMs === undefined ? undefined : { endTime: new Date(call.timestampMs) },
+      { spanId: createHash("sha256").update(call.key).digest("hex").slice(0, 16) }
+    );
+  }
+}
+
+function modelUsageValues(call) {
+  let costUsd = 0;
+  try {
+    costUsd = computeCostUsd(
+      call.model,
+      call.inputTokens,
+      call.outputTokens,
+      call.cacheReadTokens,
+      call.cacheWriteTokens
+    );
+  } catch {
+    costUsd = 0;
+  }
+  return {
+    "armoriq.cost.provenance": "estimated",
+    "gen_ai.usage.input_tokens": call.inputTokens,
+    "gen_ai.usage.output_tokens": call.outputTokens,
+    "gen_ai.usage.cache_read_tokens": call.cacheReadTokens,
+    "gen_ai.usage.cache_write_tokens": call.cacheWriteTokens,
+    "gen_ai.usage.cost_usd": costUsd,
+  };
 }

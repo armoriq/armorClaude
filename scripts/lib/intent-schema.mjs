@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { isPlainObject, normalizeToolName } from "./common.mjs";
 
 export const PLAN_STEP_SCHEMA = z.object({
   action: z.string().min(1).describe("Tool name (e.g. Read, Edit, Bash, mcp__server__tool)"),
@@ -42,4 +43,24 @@ export function normalizeIntentPlan(parsed) {
       source: "claude-registered",
     },
   };
+}
+
+export function extractAllowedActions(plan) {
+  const allowed = new Set();
+  const steps = Array.isArray(plan?.steps) ? plan.steps : [];
+  for (const step of steps) {
+    if (!isPlainObject(step)) {
+      continue;
+    }
+    const action =
+      typeof step.action === "string"
+        ? step.action
+        : typeof step.tool === "string"
+          ? step.tool
+          : "";
+    if (action.trim()) {
+      allowed.add(normalizeToolName(action));
+    }
+  }
+  return allowed;
 }

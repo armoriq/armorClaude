@@ -1,7 +1,7 @@
-import armoriqSdk from "@armoriq/sdk";
+import { plugin } from "./edge.mjs";
 import { newUsageCalls } from "./obs-usage-calls.mjs";
 
-const { MAX_BATCH_BYTES, MAX_BATCH_ENTRIES, MAX_BATCH_SNAPSHOTS, usageCallRecords } = armoriqSdk;
+const { MAX_BATCH_BYTES, MAX_BATCH_ENTRIES, MAX_BATCH_SNAPSHOTS, usageCallRecords } = plugin();
 
 const keysOf = (parts) => parts.flatMap((c) => c.records.map((r) => r.key));
 const sentIn = (state, generation) =>

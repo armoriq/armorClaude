@@ -1,16 +1,14 @@
 import { createHash, randomUUID } from "node:crypto";
 import { statSync } from "node:fs";
-import { readdir, readFile, unlink, writeFile } from "node:fs/promises";
+import { readdir } from "node:fs/promises";
 import path from "node:path";
-import { setTimeout as sleep } from "node:timers/promises";
 import { claudeConfigDir } from "./claude-paths.mjs";
-import { ensurePrivateDir, PRIVATE_FILE_MODE, readJson, writeJson } from "./fs-store.mjs";
+import { readJson, withFileLock, writeJson } from "./fs-store.mjs";
 import { validHistory } from "./login-ownership.mjs";
-import { sdkModule } from "./sdk.mjs";
-import { isAlive } from "./usage-sync-launch.mjs";
+import { sessionTranscriptPaths, snapshotSessionUsage } from "./claude-transcripts.mjs";
+import { plugin } from "./edge.mjs";
 
 const SESSION_ID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
-const LOCK_WAIT_MS = 5_000;
 
 export const projectsDir = (env = process.env) => path.join(claudeConfigDir(env), "projects");
 
@@ -47,12 +45,10 @@ export async function listSessions(root) {
 }
 
 export function sessionFingerprint(transcript, cutoff) {
-  const files = sdkModule("session_transcripts")
-    .sessionTranscriptPaths(transcript)
-    .map((file) => {
-      const st = statSync(file, { throwIfNoEntry: false });
-      return [file, st?.size ?? null, st?.mtimeMs ?? null];
-    });
+  const files = sessionTranscriptPaths(transcript).map((file) => {
+    const st = statSync(file, { throwIfNoEntry: false });
+    return [file, st?.size ?? null, st?.mtimeMs ?? null];
+  });
   return digest([cutoff, files]);
 }
 
@@ -64,36 +60,7 @@ export function liveDir(dataDir, { backend, product, userId, deviceId }) {
   return path.join(dataDir, "usage-live", id);
 }
 
-export async function tryFileLock(lockPath) {
-  await ensurePrivateDir(path.dirname(lockPath));
-  for (let attempt = 0; attempt < 2; attempt++) {
-    try {
-      await writeFile(lockPath, String(process.pid), { flag: "wx", mode: PRIVATE_FILE_MODE });
-      return () => unlink(lockPath).catch(() => {});
-    } catch (err) {
-      if (err?.code !== "EEXIST") throw err;
-      const owner = Number((await readFile(lockPath, "utf8").catch(() => "")).trim());
-      if (owner && isAlive(owner)) return null;
-      await unlink(lockPath).catch(() => {});
-    }
-  }
-  return null;
-}
-
-export async function withFileLock(lockPath, fn, waitMs = LOCK_WAIT_MS) {
-  const until = Date.now() + waitMs;
-  let release = await tryFileLock(lockPath);
-  while (!release) {
-    if (Date.now() > until) throw new Error(`${lockPath} is held by another process`);
-    await sleep(25);
-    release = await tryFileLock(lockPath);
-  }
-  try {
-    return await fn();
-  } finally {
-    await release();
-  }
-}
+export { tryFileLock, withFileLock } from "./fs-store.mjs";
 
 export function allocateRevision(dir) {
   const file = path.join(dir, "stream.json");
@@ -120,7 +87,7 @@ const hourKey = (h) => `${h.usageDate}T${String(h.usageHour).padStart(2, "0")}`;
 const digest = (entries) => createHash("sha256").update(JSON.stringify(entries)).digest("hex");
 
 export function captureSession({ transcript, sessionId, cutoff }) {
-  return sdkModule("session_snapshot").snapshotSessionUsage(transcript, {
+  return snapshotSessionUsage(transcript, {
     sessionId,
     include: (timestampMs) => timestampMs >= cutoff,
   });
@@ -170,7 +137,7 @@ export function packBatches(snapshots, overheadBytes = 512) {
   let current = [];
   let entries = 0;
   let bytes = overheadBytes;
-  const { MAX_BATCH_BYTES, MAX_BATCH_ENTRIES, MAX_BATCH_SNAPSHOTS } = sdkModule("usage_sync");
+  const { MAX_BATCH_BYTES, MAX_BATCH_ENTRIES, MAX_BATCH_SNAPSHOTS } = plugin();
   for (const s of snapshots) {
     const size = encoded(s) + 1;
     const full =

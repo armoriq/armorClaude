@@ -2,65 +2,35 @@ import { realpathSync } from "node:fs";
 import path from "node:path";
 import { homedir } from "node:os";
 import { shellPathOperands } from "./shell-guard.mjs";
-import { buildAuthHeaders, isPlainObject, normalizeToolName, sha256Hex } from "./common.mjs";
-import { enforceCall } from "./backend-client.mjs";
-import { getSdkClient } from "./intent.mjs";
-import { sdkModule } from "./sdk.mjs";
+import { isPlainObject, normalizeToolName } from "./common.mjs";
+import { edgeFor, plugin } from "./edge.mjs";
+import { runtimeSessionStore } from "./session-store.mjs";
 import { parseToolIdentity } from "./tool-registry.mjs";
 import { loginCommand, statusCommand } from "./config.mjs";
 import {
-  BACKEND_TIMEOUT_MS,
   UNREACHABLE_FOR_MS,
-  backendUnreachable,
   capabilityOf,
-  noteBackendStatus,
-  noteBackendUnreachable,
+  noteOutcome,
+  postureOf,
   signedOut,
 } from "./backend-posture.mjs";
 
-const caches = new Map();
-
-function bundleCache(config, agentId) {
-  const key = `${config.backendEndpoint} ${agentId} ${sha256Hex(config.apiKey).slice(0, 16)}`;
-  if (!caches.has(key)) {
-    const { PolicyBundleCache } = sdkModule("policy-bundle");
-    if (typeof PolicyBundleCache !== "function") return null;
-    caches.set(
-      key,
-      new PolicyBundleCache(() => ({
-        httpClient: bundleHttpClient(config),
-        backendEndpoint: config.backendEndpoint,
-        apiKey: config.apiKey,
-        agentId,
-      }))
-    );
-  }
-  return caches.get(key);
+function bundleStoreFor(config) {
+  const edge = edgeFor(config, { inProcessHook: true });
+  return edge.kind === "ready" ? plugin().bundleStore(edge, config.dataDir) : null;
 }
 
-function bundleHttpClient(config) {
-  return {
-    async get(url, { params = {}, headers = {} } = {}) {
-      const target = new URL(url);
-      for (const [name, value] of Object.entries(params)) target.searchParams.set(name, value);
-      const controller = new AbortController();
-      const timer = setTimeout(() => controller.abort(), BACKEND_TIMEOUT_MS);
-      try {
-        const res = await fetch(target, {
-          headers: { ...buildAuthHeaders(config), ...headers },
-          signal: controller.signal,
-        }).catch((err) => {
-          noteBackendUnreachable(config);
-          throw err;
-        });
-        noteBackendStatus(config, res.status);
-        const data = res.status === 200 ? await res.json() : undefined;
-        return { status: res.status, data, headers: { etag: res.headers.get("etag") ?? "" } };
-      } finally {
-        clearTimeout(timer);
-      }
-    },
-  };
+// A hook fetches only a bundle that is missing or over 300 s old; the daemon keeps it fresh.
+async function currentRead(config, store, agentId) {
+  const read = store.read(agentId);
+  if (!store.shouldFetchInHook(read)) return read;
+  try {
+    await store.revalidate(agentId, "hook");
+    noteOutcome(config, { status: 200 });
+  } catch (err) {
+    noteOutcome(config, err);
+  }
+  return store.read(agentId);
 }
 
 export function v2Call(toolName) {
@@ -79,37 +49,28 @@ export function unreachableReason(config, toolName) {
   );
 }
 
-async function revalidate(cache, config, read) {
-  if (backendUnreachable(config)) return;
-  const { BUNDLE_REVALIDATE_MS } = sdkModule("policy-bundle");
-  if (read && cache.state().status === "current") {
-    cache.refresh(BUNDLE_REVALIDATE_MS).catch(() => {});
-  } else {
-    await cache.refresh(read ? 0 : UNREACHABLE_FOR_MS);
-  }
-}
-
 export function bundlePolicies(agent) {
   if (!agent) return [];
   if (Array.isArray(agent.policies)) return agent.policies;
   return agent.policy ? [{ ...agent.policy, targetType: "agent", status: "active" }] : [];
 }
 
-async function bundleState(config, read, call) {
-  const primary = bundleCache(config, config.policyAgentId);
-  if (!primary) return null;
-  await revalidate(primary, config, read);
-  const state = primary.state();
+async function bundleState(config, call) {
+  const store = bundleStoreFor(config);
+  if (!store) return null;
+  const primary = await currentRead(config, store, config.policyAgentId);
   const legacyId = config.legacyPolicyAgentId;
   const decisive =
-    bundlePolicies(state.agent).length ||
-    state.agent?.inactive ||
-    requiresServerReview(state.agent, call);
-  if (!legacyId || (state.status === "current" && decisive)) return state;
-  const legacy = bundleCache(config, legacyId);
-  await revalidate(legacy, config, read);
-  const legacyState = legacy.state();
-  return legacyState.status === "current" || state.status === "current" ? legacyState : state;
+    primary.status === "cached" &&
+    (bundlePolicies(primary.agent).length ||
+      primary.agent?.inactive ||
+      requiresServerReview(primary.agent, call));
+  if (!legacyId || decisive) return { store, read: primary };
+  const legacy = await currentRead(config, store, legacyId);
+  return {
+    store,
+    read: legacy.status === "cached" || primary.status === "cached" ? legacy : primary,
+  };
 }
 
 let policyIr;
@@ -121,9 +82,9 @@ async function loadPolicyIr() {
 export async function activeV2PolicyNames(config) {
   if (!config.apiKey || signedOut(config)) return [];
   try {
-    const state = await bundleState(config, true);
-    if (state?.status !== "current") return null;
-    return bundlePolicies(state.agent)
+    const state = await bundleState(config);
+    if (state?.read.status !== "cached") return null;
+    return bundlePolicies(state.read.agent)
       .filter((p) => p.status === "active")
       .map((p) => p.name);
   } catch {
@@ -139,8 +100,7 @@ export const orgModeUnknownReason = () =>
 
 export async function decideV2(config, toolName, toolArgs, workspace) {
   const ir = await loadPolicyIr();
-  const { PolicyBundleCache } = sdkModule("policy-bundle");
-  if (typeof PolicyBundleCache !== "function" || typeof ir?.evaluate !== "function") {
+  if (typeof ir?.evaluate !== "function") {
     return {
       allowed: false,
       action: "block",
@@ -154,27 +114,38 @@ export async function decideV2(config, toolName, toolArgs, workspace) {
     userEmail: config.userEmail || undefined,
     workspace,
   };
-  const state = await bundleState(config, read, call);
+  const state = await bundleState(config, call);
   if (signedOut(config)) {
     if (read) return { allowed: true, action: "allow", reason: "signed_out" };
     return { allowed: false, action: "block", code: "signed_out", reason: signedOutReason(config) };
   }
-  if (backendUnreachable(config)) {
-    if (!read) {
-      return {
-        allowed: false,
-        action: "block",
-        code: "backend_unreachable",
-        reason: unreachableReason(config, toolName),
-      };
-    }
-    if (state.status !== "current") {
-      return { allowed: true, action: "allow", reason: "backend_unreachable" };
-    }
+  const posture = postureOf(config);
+  if (!read && posture.kind === "outdated") {
+    return {
+      allowed: false,
+      action: "block",
+      code: "client_outdated",
+      reason: `ArmorClaude is too old for ArmorIQ, so tools that change files or run commands are blocked until you update it. Reads still work.${posture.update ? ` ${posture.update}` : ""}`,
+    };
   }
-  if (state.status === "unavailable") return block("policy-bundle-unavailable");
-  if (state.status === "stale") return block("policy-bundle-stale");
-  return decideFromBundle(ir, state.agent, call);
+  if (!read && posture.kind === "misconfigured") {
+    return { allowed: false, action: "block", code: "misconfigured", reason: posture.message };
+  }
+  if (!state) return block("policy-bundle-unavailable");
+  if (!read && state.store.writesBlocked(state.read)) {
+    return {
+      allowed: false,
+      action: "block",
+      code: "backend_unreachable",
+      reason: unreachableReason(config, toolName),
+    };
+  }
+  if (state.read.status === "missing") {
+    return read
+      ? { allowed: true, action: "allow", reason: "backend_unreachable" }
+      : block("policy-bundle-unavailable");
+  }
+  return decideFromBundle(ir, state.read.agent, call);
 }
 
 export function decideFromBundle(ir, agent, call) {
@@ -390,104 +361,63 @@ function block(reason) {
   return { allowed: false, action: "block", reason };
 }
 
-function signedToken(intentTokenRaw) {
-  try {
-    const token = JSON.parse(intentTokenRaw);
-    return { jwt_token: token.jwtToken, plan_id: token.planId ?? token.rawToken?.plan_id };
-  } catch {
-    return null;
-  }
-}
-
-export async function resolveV2Hold(
-  config,
-  { intentTokenRaw, toolName, toolArgs, session, policyName }
-) {
+/**
+ * One check through the proxy for a call the policy holds. ArmorIQ files the approval request
+ * itself, and the SDK remembers it per call, so a retry spends that approval instead of filing a
+ * second one. With no token yet the call is held with a retry, never waiting on the mint.
+ */
+export async function resolveV2Hold(config, { sessionId, toolName, toolArgs, policyName }) {
   const policy = policyName ? ` "${policyName}"` : "";
-  const intentToken = intentTokenRaw ? signedToken(intentTokenRaw) : null;
-  if (!intentToken?.plan_id) {
-    return {
-      action: "hold",
-      reason: `ArmorIQ policy${policy} holds ${toolName} for approval, but this session has no intent plan to attach the request to. Call register_intent_plan, then retry.`,
-    };
-  }
+  const edge = edgeFor(config, { inProcessHook: true });
+  if (edge.kind !== "ready") return { action: "block", reason: signedOutReason(config) };
   const { tool, mcpServer } = v2Call(toolName);
-  const args = isPlainObject(toolArgs) ? toolArgs : {};
-  const domain = mcpServer ?? config.mcpName;
-  const res = await enforceCall(config, {
-    tool,
-    mcp: domain,
-    arguments: args,
-    intent_token: intentToken,
-    agent_id: config.agentId,
-    user_email: config.userEmail || undefined,
-  });
-  const verdict = isPlainObject(res.data) ? res.data : {};
-  if (!res.ok) {
+  let answer;
+  try {
+    answer = await plugin().checkHeldCall(edge, runtimeSessionStore(config), sessionId, {
+      mcp: mcpServer ?? config.mcpName,
+      tool,
+      arguments: isPlainObject(toolArgs) ? toolArgs : {},
+      userEmail: config.userEmail || undefined,
+      agentId: config.agentId,
+    });
+  } catch (err) {
+    noteOutcome(config, err);
     return {
       action: "block",
-      reason: `ArmorIQ enforce failed for ${toolName} (HTTP ${res.status})`,
+      reason: `ArmorIQ check failed for ${toolName}: ${err?.message ?? err}`,
     };
   }
-  if (verdict.allowed === true) {
-    if (verdict.reason === "approved_delegation")
-      forgetDelegation(session, intentToken, domain, tool, args);
-    return { action: "allow", reason: verdict.reason || "allowed" };
+  if (answer.kind === "allow") return { action: "allow", reason: "allowed" };
+  if (answer.kind === "block") return { action: "block", reason: answer.reason || "blocked" };
+  const why = {
+    too_large: "ArmorIQ cannot sign this session's plan because it is too large",
+    revoked: "this session's ArmorIQ token was revoked",
+    no_plan: "this session has no plan with ArmorIQ",
+  }[answer.reason];
+  if (answer.kind === "no_token" && why) {
+    return {
+      action: "block",
+      reason: `ArmorIQ policy${policy} holds ${toolName} for approval, but ${why}. Register a new plan with register_intent_plan, then retry.`,
+    };
   }
-  if (verdict.enforcementAction !== "hold") {
-    return { action: "block", reason: verdict.message || verdict.reason || "blocked" };
+  if (answer.kind === "no_token") {
+    return {
+      action: "hold",
+      reason: `ArmorIQ policy${policy} holds ${toolName} for approval. The approval request is filed once this plan's token is ready, in a few seconds; retry the same call then.`,
+    };
   }
-  const filed = await fileDelegation(config, {
-    session,
-    intentToken,
-    tool,
-    domain,
-    args,
-    reason: verdict.reason,
-  });
+  if (answer.kind === "retry_later") {
+    return {
+      action: "hold",
+      reason: `ArmorIQ policy${policy} holds ${toolName} for approval, and ArmorIQ asked to wait ${Math.ceil(answer.retryAfterMs / 1000)} s; retry the same call then.`,
+    };
+  }
   return {
     action: "hold",
     reason:
-      `ArmorIQ policy${policy} holds ${toolName} for approval (${verdict.reason}). ` +
-      (filed.delegationId
-        ? `Approval request ${filed.delegationId} is waiting for another member; retry after it is approved.`
-        : `The approval request could not be filed: ${filed.error}.`),
+      `ArmorIQ policy${policy} holds ${toolName} for approval (${answer.reason ?? "hold"}). ` +
+      (answer.delegationId
+        ? `Approval request ${answer.delegationId} is waiting for another member; retry after it is approved.`
+        : "ArmorIQ did not file an approval request."),
   };
-}
-
-function callShape(intentToken, domain, tool, args) {
-  return sha256Hex(JSON.stringify([intentToken.plan_id, domain, tool, args]));
-}
-
-function forgetDelegation(session, intentToken, domain, tool, args) {
-  if (!isPlainObject(session.v2Delegations)) return;
-  const rest = { ...session.v2Delegations };
-  delete rest[callShape(intentToken, domain, tool, args)];
-  session.v2Delegations = rest;
-}
-
-async function fileDelegation(config, { session, intentToken, tool, domain, args, reason }) {
-  const shape = callShape(intentToken, domain, tool, args);
-  const filed = isPlainObject(session.v2Delegations) ? session.v2Delegations : {};
-  if (filed[shape]) return { delegationId: filed[shape] };
-  if (!config.userEmail) return { error: "the signed-in profile has no email" };
-  try {
-    const client = getSdkClient(config);
-    const role = await client.resolveUserRole(config.userEmail).catch(() => null);
-    const result = await client.createDelegationRequest({
-      tool,
-      action: "execute",
-      arguments: args,
-      requesterEmail: config.userEmail,
-      requesterRole: role?.role || "agent_user",
-      requesterLimit: role?.limit ?? 0,
-      domain,
-      planId: intentToken.plan_id,
-      reason,
-    });
-    session.v2Delegations = { ...filed, [shape]: result.delegationId };
-    return { delegationId: result.delegationId };
-  } catch (error) {
-    return { error: error instanceof Error ? error.message : String(error) };
-  }
 }

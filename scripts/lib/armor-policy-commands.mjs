@@ -2589,10 +2589,10 @@ async function dropServerPolicy(config) {
   return { ok: true, changed: true, version, dropped: own ? "restored" : "dropped" };
 }
 
-export async function syncActivePolicyFromBackend(config) {
+export async function syncActivePolicyFromBackend(config, budget = "command") {
   if (!config.apiKey) return { ok: false, changed: false, reason: "no api key" };
 
-  const result = await pullProfilesFromBackend(config);
+  const result = await pullProfilesFromBackend(config, budget);
   if (!result.ok)
     return { ok: false, changed: false, reason: result.reason || `HTTP ${result.status}` };
   await saveOrgMode(config.dataDir, result.mode ?? "shadow", result.notices);

@@ -29,6 +29,13 @@ jobs:
       - name: Lint
         run: npm run lint
 
+      - name: No network module loaded with import()
+        run: |
+          if grep -rEn "import\(\s*[\"'](node:)?(https?|http2|tls|axios|undici)[\"']" scripts; then
+            echo "scripts/ loads a network module with import(); ArmorIQ calls go through @armoriq/sdk"
+            exit 1
+          fi
+
       - name: Format check
         run: npm run format:check
 

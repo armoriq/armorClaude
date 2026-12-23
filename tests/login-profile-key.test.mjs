@@ -40,6 +40,23 @@ test("ARMORIQ_API_KEY and the API_KEY plugin option are not key sources", () => 
   assert.equal(signedIn.apiKey, LOGIN_KEY);
 });
 
+// regression: #589
+test("a local run with no saved login enforces nothing, and no flag or file switches to local", () => {
+  for (const env of [{ ARMORIQ_ENV: "local" }, { ARMORIQ_LOCAL_MOCK: "1" }]) {
+    const config = loadConfigWithLogins([], env);
+    assert.equal(config.apiKey, "");
+    assert.equal(config.unconfigured, true);
+    assert.equal(config.intentRequired, false);
+  }
+  const home = tempHome();
+  writeLoginProfiles(home, [{ backend: PRODUCTION, apiKey: LOGIN_KEY }]);
+  mkdirSync(path.join(home, ".armoriq"), { recursive: true });
+  writeFileSync(path.join(home, ".armoriq", "local-mode"), "");
+  const config = withHome(home, () => loadConfig({}));
+  assert.equal(config.backendEndpoint, PRODUCTION);
+  assert.equal(config.apiKey, LOGIN_KEY);
+});
+
 test("ARMORIQ_ORG_ID does not change the org sent with the login key", () => {
   const config = loadConfigWithLogins(
     [{ backend: PRODUCTION, apiKey: LOGIN_KEY, orgId: "org-of-the-key" }],
@@ -127,11 +144,11 @@ const GRANTED = {
   tokenUsage: { recorded: 1 },
 };
 const ROUTES = {
-  "/observability/policy/lease": "lease",
+  "/v1/telemetry/lease": "lease",
   "/v1/traces": "traces",
   "/dashboard/token-usage": "tokenUsage",
-  "/dashboard/token-usage/stream": "tokenUsage",
-  "/dashboard/token-usage/batch": "tokenUsage",
+  "/v1/usage/stream": "tokenUsage",
+  "/v1/usage/batch": "tokenUsage",
 };
 
 async function startBackend(refusals) {
@@ -139,7 +156,7 @@ async function startBackend(refusals) {
   const server = createServer((req, res) => {
     req.resume();
     req.on("end", () => {
-      if (req.url === "/iap/validate-key") {
+      if (req.url === "/v1/account/key") {
         res.writeHead(200, { "content-type": "application/json" });
         res.end(JSON.stringify({ userId: "user-login" }));
         return;
@@ -178,6 +195,7 @@ function hookEnv(home, dataDir, backendUrl) {
     ARMORIQ_ENV: "local",
     ARMORIQ_ORG_MODE: "enforce",
     ARMORIQ_BACKEND_URL: backendUrl,
+    ARMORIQ_PROXY_URL: backendUrl,
     ARMORIQ_CSRG_URL: backendUrl,
   };
 }

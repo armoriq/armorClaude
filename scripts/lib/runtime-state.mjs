@@ -2,9 +2,11 @@ import { createHash } from "node:crypto";
 import { rm } from "node:fs/promises";
 import path from "node:path";
 import { nowEpochSeconds } from "./common.mjs";
-import { readJson, writeJson } from "./fs-store.mjs";
+import { readJson, withFileLock, writeJson } from "./fs-store.mjs";
 
 const MAX_SESSION_AGE_SECONDS = 60 * 60 * 24;
+// What the file held when this copy was loaded; saveRuntimeState applies only what changed since.
+const LOADED = Symbol("runtime state as loaded");
 
 export async function loadRuntimeState(runtimeFilePath) {
   const initial = { sessions: {}, mcpRegistry: {} };
@@ -21,6 +23,7 @@ export async function loadRuntimeState(runtimeFilePath) {
   const state = { sessions, mcpRegistry, discoveredTools };
   if (typeof raw?.activeSessionId === "string") state.activeSessionId = raw.activeSessionId;
   if (Number.isFinite(raw?.activeSessionAt)) state.activeSessionAt = raw.activeSessionAt;
+  Object.defineProperty(state, LOADED, { value: structuredClone(state), enumerable: false });
   return state;
 }
 
@@ -106,12 +109,72 @@ async function syncPlanChecks(runtimeFilePath, runtimeState, prunedIds) {
   }
 }
 
+const same = (a, b) => JSON.stringify(a) === JSON.stringify(b);
+
+// Fields this copy changed since it was loaded win; every other field keeps what the file holds now.
+function mergeFields(base = {}, ours, disk) {
+  if (disk === undefined) return ours;
+  const out = { ...disk };
+  for (const key of new Set([...Object.keys(base), ...Object.keys(ours)])) {
+    if (same(ours[key], base[key])) continue;
+    if (ours[key] === undefined) delete out[key];
+    else out[key] = ours[key];
+  }
+  return out;
+}
+
+function mergeEntries(base = {}, ours = {}, disk = {}) {
+  const out = { ...disk };
+  for (const key of new Set([...Object.keys(base), ...Object.keys(ours)])) {
+    if (same(ours[key], base[key])) continue;
+    if (ours[key] === undefined) delete out[key];
+    else out[key] = mergeFields(base[key], ours[key], disk[key]);
+  }
+  return out;
+}
+
+function merged(ours, disk) {
+  const base = ours[LOADED];
+  if (!base) return ours;
+  const state = {
+    sessions: mergeEntries(base.sessions, ours.sessions, disk.sessions),
+    mcpRegistry: mergeEntries(base.mcpRegistry, ours.mcpRegistry, disk.mcpRegistry),
+    discoveredTools: [
+      ...disk.discoveredTools,
+      ...ours.discoveredTools.filter(
+        (t) => !base.discoveredTools.includes(t) && !disk.discoveredTools.includes(t)
+      ),
+    ],
+  };
+  const pick = (key) => (same(ours[key], base[key]) ? disk[key] : ours[key]);
+  if (pick("activeSessionId") !== undefined) state.activeSessionId = pick("activeSessionId");
+  if (pick("activeSessionAt") !== undefined) state.activeSessionAt = pick("activeSessionAt");
+  return state;
+}
+
+/**
+ * Writes this copy's changes under runtime.json.lock: the file is read again and only the
+ * sessions, fields and registry entries this copy changed since it was loaded are applied, so
+ * another hook's write in between is kept. Nothing here waits on the network.
+ */
 export async function saveRuntimeState(runtimeFilePath, runtimeState) {
-  const before = Object.keys(runtimeState.sessions);
-  pruneSessions(runtimeState);
-  const pruned = before.filter((id) => !Object.hasOwn(runtimeState.sessions, id));
-  await syncPlanChecks(runtimeFilePath, runtimeState, pruned);
-  await writeJson(runtimeFilePath, runtimeState);
+  await updateRuntimeLocked(runtimeFilePath, (state) => merged(runtimeState, state));
+}
+
+/**
+ * Reads runtime.json under its lock, lets `change` edit it (or return a replacement) and writes it
+ * back before releasing the lock. `change` must not wait on the network.
+ */
+export async function updateRuntimeLocked(runtimeFilePath, change) {
+  await withFileLock(`${runtimeFilePath}.lock`, async () => {
+    const current = await loadRuntimeState(runtimeFilePath);
+    const state = change(current) ?? current;
+    const before = Object.keys(state.sessions);
+    pruneSessions(state);
+    const pruned = before.filter((id) => !Object.hasOwn(state.sessions, id));
+    await syncPlanChecks(runtimeFilePath, state, pruned);
+    await writeJson(runtimeFilePath, state);
+  });
 }
 
 export function upsertDiscoveredTool(runtimeState, toolName) {

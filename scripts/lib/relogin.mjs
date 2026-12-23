@@ -4,6 +4,7 @@ import path from "node:path";
 import { loginCommand } from "./config.mjs";
 import { monitorAfterFetch } from "./org-mode.mjs";
 import { writePrivateFileSync } from "./fs-store.mjs";
+import { isArmorReply } from "./hook-output.mjs";
 import { getSession, loadRuntimeState, saveRuntimeState, upsertSession } from "./runtime-state.mjs";
 
 export const reloginNotice = (backend) =>
@@ -46,6 +47,8 @@ async function claimNotice(config, sessionId) {
  * done to each call. Otherwise the hook's answer, plus the sign-in line once.
  */
 export async function sessionOutput(event, input, config, output) {
+  // An /armor reply answers the person who typed the command, so Monitor keeps it.
+  if (isArmorReply(output)) return output;
   if (event === "SessionStart" ? monitorAfterFetch(config) : config.orgMonitor)
     return event === "PreToolUse" && config.orgMonitorNotices ? output : null;
   const sessionId = typeof input?.session_id === "string" ? input.session_id : "";

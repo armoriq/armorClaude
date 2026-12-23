@@ -1,42 +1,7 @@
-import armoriqSdk from "@armoriq/sdk";
 import { isPlainObject, isSubsetValue, normalizeToolName } from "./common.mjs";
-import { compilePolicyForSdkIntent } from "./policy-compiler.mjs";
+import { extractAllowedActions } from "./intent-schema.mjs";
 
-const { ArmorIQClient } = armoriqSdk;
-const sdkClientCache = new Map();
-
-function buildSdkClientKey(config) {
-  return [
-    config.apiKey,
-    config.userId,
-    config.agentId,
-    config.contextId,
-    config.backendEndpoint,
-    config.csrgEndpoint,
-  ].join("|");
-}
-
-export function getSdkClient(config) {
-  const key = buildSdkClientKey(config);
-  const cached = sdkClientCache.get(key);
-  if (cached) {
-    return cached;
-  }
-  const client = new ArmorIQClient({
-    apiKey: config.apiKey,
-    userId: config.userId,
-    agentId: config.agentId,
-    contextId: config.contextId,
-    iapEndpoint: config.csrgEndpoint,
-    backendEndpoint: config.backendEndpoint,
-    timeout: config.timeoutMs,
-    maxRetries: config.maxRetries,
-    verifySsl: config.verifySsl,
-    client: config.client,
-  });
-  sdkClientCache.set(key, client);
-  return client;
-}
+export { extractAllowedActions };
 
 function buildFallbackPlan(payload) {
   const goal = typeof payload.prompt === "string" ? payload.prompt : "ArmorClaude intent";
@@ -51,7 +16,7 @@ function buildFallbackPlan(payload) {
   return plan;
 }
 
-function resolvePlan(payload) {
+export function resolvePlan(payload) {
   if (isPlainObject(payload.plan)) {
     return payload.plan;
   }
@@ -95,26 +60,6 @@ export function planCheckDenial(planCheck, toolName) {
   if (!(planCheck?.deniedTools ?? []).some(named)) return null;
   const reason = (planCheck.deniedReasons ?? []).find(named);
   return `ArmorIQ plan check denied ${toolName}${reason ? ` (${reason})` : ""}`;
-}
-
-export function extractAllowedActions(plan) {
-  const allowed = new Set();
-  const steps = Array.isArray(plan?.steps) ? plan.steps : [];
-  for (const step of steps) {
-    if (!isPlainObject(step)) {
-      continue;
-    }
-    const action =
-      typeof step.action === "string"
-        ? step.action
-        : typeof step.tool === "string"
-          ? step.tool
-          : "";
-    if (action.trim()) {
-      allowed.add(normalizeToolName(action));
-    }
-  }
-  return allowed;
 }
 
 function getStepInputCandidates(step) {
@@ -251,35 +196,5 @@ export function checkIntentTokenPlan({ intentTokenRaw, toolName, toolParams }) {
     matched: true,
     params: isPlainObject(toolParams) ? toolParams : undefined,
     plan: parsed.plan,
-  };
-}
-
-export async function requestIntent(config, payload) {
-  if (!config.apiKey) {
-    return { skipped: true };
-  }
-  const client = getSdkClient(config);
-  const plan = resolvePlan({ ...payload, mcpName: config.mcpName });
-  const metadata = {
-    source: "claude-code",
-    session_id: payload.session_id,
-    policy_hash: payload.policy_hash,
-    ...payload.metadata,
-  };
-  const capture = client.capturePlan(config.llmId, payload.prompt || "", plan, metadata);
-  const sdkPolicy = payload.policy
-    ? compilePolicyForSdkIntent(payload.policy, payload.policy_hash)
-    : undefined;
-  const token = await client.getIntentToken(capture, sdkPolicy, payload.validitySeconds, {
-    contextId: payload.session_id,
-  });
-  const tokenRaw = JSON.stringify(token);
-  const parsedFromToken = extractPlanFromIntentToken(tokenRaw);
-  return {
-    skipped: false,
-    source: "armoriq-sdk",
-    tokenRaw,
-    plan: parsedFromToken?.plan || plan,
-    expiresAt: Number.isFinite(token.expiresAt) ? token.expiresAt : parsedFromToken?.expiresAt,
   };
 }

@@ -123,7 +123,7 @@ async function startBackend({
     const chunks = [];
     req.on("data", (c) => chunks.push(c));
     req.on("end", () => {
-      if (req.url === "/observability/policy/lease") {
+      if (req.url === "/v1/telemetry/lease") {
         leaseRequests.push(Date.now());
         setTimeout(() => {
           res.writeHead(leaseStatus, { "content-type": "application/json" });
@@ -150,7 +150,7 @@ async function startBackend({
         else setTimeout(answer, exportDelayMs);
         return;
       }
-      if (req.method === "GET" && req.url.startsWith("/policy/bundles/current")) {
+      if (req.method === "GET" && req.url.startsWith("/v1/policy/bundle")) {
         res.writeHead(200, { "content-type": "application/json" });
         res.end(JSON.stringify({ orgId: "org-test", agents: [] }));
         return;
@@ -219,6 +219,7 @@ function pluginEnv(home, dataDir, backendUrl) {
     ARMORIQ_ORG_MODE: "enforce",
     ARMORIQ_BACKEND_URL: backendUrl,
     ARMORIQ_CSRG_URL: backendUrl,
+    ARMORIQ_PROXY_URL: backendUrl,
   };
 }
 
@@ -367,6 +368,26 @@ const rootOutcomes = (exports) =>
 function killIfRunning(child) {
   if (child.exitCode === null && child.signalCode === null) process.kill(child.pid, "SIGKILL");
 }
+
+test("the lease and the spans go to the proxy the login pairs with, never to the login origin", async () => {
+  const login = await startBackend();
+  const proxy = await startBackend();
+  try {
+    const home = await tempDir("aq-home-");
+    const dataDir = await tempDir("aq-proxy-");
+    await withoutDaemon(dataDir);
+    const env = { ...pluginEnv(home, dataDir, login.url), ARMORIQ_PROXY_URL: proxy.url };
+    await runSession(env, randomUUID());
+    await shipSpoolInBackground(dataDir);
+
+    assert.ok(proxy.leaseRequests.length > 0, "the proxy served the lease");
+    assert.ok(storedSpans(proxy.exports).length > 0, "the proxy took the spans");
+    assert.deepEqual([login.leaseRequests.length, login.exports.length], [0, 0]);
+  } finally {
+    await login.close();
+    await proxy.close();
+  }
+});
 
 test("daemon replies to Stop without waiting on the span export, and its shutdown ships the open root", async () => {
   const backend = await startBackend({ holdExports: true });

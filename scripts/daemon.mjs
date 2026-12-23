@@ -3,12 +3,16 @@
 // or simultaneous hooks lose each other's read-modify-write updates.
 
 import { createServer } from "node:net";
-import { readFileSync, readdirSync, rmSync, unlinkSync, existsSync, chmodSync } from "node:fs";
+import { chmodSync, existsSync, readFileSync, readdirSync, rmSync, unlinkSync } from "node:fs";
 import path from "node:path";
 import { REQUEST_CONFIG_KEYS, loadConfig, loginEnforcement } from "./lib/config.mjs";
 import { daemonSocketPath, prepareDaemonSocketDir } from "./lib/daemon-socket.mjs";
 import { seedBuiltinProfiles } from "./lib/policy-profiles.mjs";
 import { LOGIN_TAG, createAuditWal, loginTag } from "./lib/audit-wal.mjs";
+import { edgeFor, plugin } from "./lib/edge.mjs";
+import { noteOutcome } from "./lib/backend-posture.mjs";
+import { runtimeSessionStore } from "./lib/session-store.mjs";
+import { sendQueuedRevokesFor } from "./lib/trust-ops.mjs";
 import { ensurePrivateDirSync, writePrivateFileSync } from "./lib/fs-store.mjs";
 import { appendDaemonLog, capDaemonLog, daemonLogPath } from "./lib/daemon-log.mjs";
 import {
@@ -104,11 +108,7 @@ function effectiveConfigFor(configEnv) {
   for (const k of REQUEST_CONFIG_KEYS) {
     if (configEnv[k] !== undefined) merged[k] = configEnv[k];
   }
-  const localMock = merged.armoriqEnv === "local" && !merged.signedOut;
-  Object.assign(
-    merged,
-    loginEnforcement(merged.apiKey, localMock, merged.orgMonitor, merged.orgModeUnknown)
-  );
+  Object.assign(merged, loginEnforcement(merged.apiKey, merged.orgMonitor, merged.orgModeUnknown));
   if (configEnv.backendEndpoint) {
     merged.csrgEndpoint = config.csrgEndpoint || configEnv.backendEndpoint;
   }
@@ -174,27 +174,44 @@ function flushAudit(reason) {
 }
 
 async function shipAudit(reason) {
-  const { createIapService } = await import("./lib/iap-service.mjs");
   for (const entry of logins.values()) {
-    if (entry.cfg) await shipLogin(entry, createIapService(entry.cfg), reason);
-    await entry.wal.pruneArchive().catch(() => undefined);
+    if (entry.cfg) await shipLogin(entry.cfg, reason);
   }
 }
 
-async function shipLogin({ wal }, iap, reason) {
-  for (;;) {
-    const { rows, endOffset } = await wal.readBatch(AUDIT_FLUSH_THRESHOLD);
-    if (rows.length === 0) return;
-    try {
-      await iap.createAuditLogBatch(rows);
-    } catch (err) {
-      if (config.debug)
-        process.stderr.write(
-          `[daemon] audit WAL flush failed reason=${reason} err=${err?.message ?? err}\n`
-        );
-      return;
-    }
-    await wal.advanceOffset(endOffset);
+// A row written before its session's mint gets the minted plan id; while the keeper is still
+// minting, the queue holds that session's rows (at most 30 s).
+function planIdOf(cfg) {
+  let sessions = {};
+  try {
+    sessions = JSON.parse(readFileSync(cfg.runtimeFile, "utf8")).sessions ?? {};
+  } catch {
+    // No runtime file yet: rows go as they are.
+  }
+  return (sessionId) => {
+    const state = sessions[sessionId]?.keeper?.state;
+    if (state?.kind === "pending") return "pending";
+    return state?.token?.planId;
+  };
+}
+
+// The SDK's queue reads the WAL's files, sends through the proxy, re-queues rows conmap deferred
+// and quarantines rows it calls invalid; a key, quota or edge error keeps every row.
+async function shipLogin(cfg, reason) {
+  const edge = edgeFor(cfg, { inProcessHook: false });
+  if (edge.kind !== "ready") return;
+  const queue = plugin().auditQueue(edge, cfg.dataDir, {
+    batchRows: AUDIT_FLUSH_THRESHOLD,
+    resolvePlanId: planIdOf(cfg),
+  });
+  try {
+    while ((await queue.drainOnce()).status === "sent");
+  } catch (err) {
+    noteOutcome(cfg, err);
+    if (config.debug)
+      process.stderr.write(
+        `[daemon] audit flush failed reason=${reason} err=${err?.message ?? err}\n`
+      );
   }
 }
 
@@ -218,6 +235,52 @@ const auditTimer = setInterval(() => {
   flushAudit("interval");
 }, AUDIT_FLUSH_INTERVAL_MS);
 auditTimer.unref();
+
+// Hooks read the policy bundle from disk; this keeps it under 30 s old for every login seen.
+const BUNDLE_REVALIDATE_MS = 30_000;
+async function revalidateBundles() {
+  for (const { cfg } of logins.values()) {
+    const edge = cfg ? edgeFor(cfg, { inProcessHook: false }) : null;
+    if (edge?.kind !== "ready") continue;
+    const store = plugin().bundleStore(edge, cfg.dataDir);
+    const agents = [cfg.policyAgentId, cfg.legacyPolicyAgentId].filter(Boolean);
+    await Promise.all(
+      agents.map((agent) =>
+        store.revalidate(agent, "background").then(
+          () => noteOutcome(cfg, { status: 200 }),
+          (err) => noteOutcome(cfg, err)
+        )
+      )
+    );
+  }
+}
+setInterval(() => void revalidateBundles(), BUNDLE_REVALIDATE_MS).unref();
+
+// The SDK keeper mints, refreshes and re-anchors each login's session tokens here, so no hook
+// waits on a mint. It works only on sessions a hook marked for it.
+const KEEPER_TICK_MS = 5_000;
+let keeperRun = null;
+function tickKeepers() {
+  keeperRun ??= (async () => {
+    for (const { cfg } of logins.values()) {
+      const edge = cfg ? edgeFor(cfg, { inProcessHook: false }) : null;
+      if (edge?.kind !== "ready") continue;
+      const errors = await plugin()
+        .tick({
+          store: runtimeSessionStore(cfg),
+          edge,
+          userId: cfg.userId,
+          agentId: cfg.agentId,
+          validitySeconds: cfg.validitySeconds,
+        })
+        .catch((err) => [err]);
+      for (const err of errors) noteOutcome(cfg, err);
+      await sendQueuedRevokesFor(cfg).catch(() => undefined);
+    }
+  })().finally(() => (keeperRun = null));
+  return keeperRun;
+}
+setInterval(() => void tickKeepers(), KEEPER_TICK_MS).unref();
 
 // `cfg` is the per-request effective config snapshot (see effectiveConfigFor)
 // so enforcement + audit gating never read a module-global that a concurrent
@@ -374,6 +437,8 @@ async function handleLine(rawLine, socket) {
       }
       await journalHook(event, input, output, effectiveConfig);
       socket.write(JSON.stringify({ reqId, output }) + "\n");
+      // Mint now for a plan this call handed over; the timer covers refreshes and retries.
+      if (event === "PreToolUse") void tickKeepers();
       syncUsageAfter(event, effectiveConfig, input);
       return;
     }
