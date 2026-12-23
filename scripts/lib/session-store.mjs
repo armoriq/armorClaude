@@ -1,5 +1,6 @@
 import { readFileSync, renameSync, writeFileSync } from "node:fs";
 import path from "node:path";
+import { loginTag } from "./audit-wal.mjs";
 import { ensurePrivateDirSync } from "./fs-store.mjs";
 import { extractAllowedActions } from "./intent-schema.mjs";
 import { loadRuntimeState, updateRuntimeLocked } from "./runtime-state.mjs";
@@ -35,19 +36,23 @@ function withActivity(session) {
 export function runtimeSessionStore(config) {
   const file = config.runtimeFile;
   const leaseFile = path.join(config.dataDir, "keeper.lease");
+  const login = config.apiKey ? loginTag(config.backendEndpoint, config.apiKey) : null;
+  // A record from before the login tag goes to any login, so a session in flight is not stranded.
+  const ours = (keeper) => Boolean(keeper) && (!keeper.login || keeper.login === login);
   return {
     async read(sessionId) {
       const session = (await loadRuntimeState(file)).sessions[sessionId];
-      return session?.keeper ? withActivity(session) : null;
+      return ours(session?.keeper) ? withActivity(session) : null;
     },
 
     async update(sessionId, expectedGeneration, next) {
       let applied = false;
       await updateRuntimeLocked(file, (state) => {
         const session = state.sessions[sessionId];
-        if (session?.keeper?.generation !== expectedGeneration) return;
+        if (!ours(session?.keeper) || session.keeper.generation !== expectedGeneration) return;
         const keeper = {
           ...next(structuredClone(session.keeper)),
+          ...(session.keeper.login ? { login: session.keeper.login } : {}),
           generation: expectedGeneration + 1,
         };
         state.sessions[sessionId] = withKeeperToken({ ...session, keeper }, config.apiKey ?? "");
@@ -59,7 +64,9 @@ export function runtimeSessionStore(config) {
     async activeSessions(since) {
       const { sessions } = await loadRuntimeState(file);
       return Object.entries(sessions)
-        .filter(([, session]) => session.keeper && withActivity(session).lastActivityAt >= since)
+        .filter(
+          ([, session]) => ours(session.keeper) && withActivity(session).lastActivityAt >= since
+        )
         .map(([id]) => id);
     },
 
