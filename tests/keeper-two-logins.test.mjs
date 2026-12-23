@@ -7,10 +7,11 @@ import os from "node:os";
 import path from "node:path";
 import { edgeFor, plugin } from "../scripts/lib/edge.mjs";
 import { keeperLogin, keeperRequest, queueRevoke } from "../scripts/lib/keeper-session.mjs";
+import { handleSessionEnd } from "../scripts/lib/engine.mjs";
 import { updateRuntimeLocked } from "../scripts/lib/runtime-state.mjs";
 import { runtimeSessionStore } from "../scripts/lib/session-store.mjs";
 import { sendQueuedRevokesFor } from "../scripts/lib/trust-ops.mjs";
-import { csrgToken, startBackend } from "./helpers/hook-session.mjs";
+import { API_KEY, csrgToken, startBackend, startHookSession } from "./helpers/hook-session.mjs";
 import { loadConfigWithLogins } from "./helpers/login-profile.mjs";
 
 const KEY_A = "ak_test_loginaaaaaaaaaaaaaaaaaaaaaaaaaaa";
@@ -103,4 +104,117 @@ test("with two logins, the keeper mints and revokes each session with its own lo
     false,
     "every revoke was sent once"
   );
+});
+
+async function twoLogins(t, extraRoutes = {}) {
+  const calls = [];
+  const keyOf = (req) => req.headers["x-api-key"] ?? req.headers.authorization ?? "";
+  const login = (req) =>
+    keyOf(req).includes(KEY_A) ? "A" : keyOf(req).includes(KEY_B) ? "B" : "?";
+  const backend = await startBackend({
+    "POST /v1/tokens": (body, req) => {
+      calls.push(["mint", login(req)]);
+      return csrgToken(randomUUID(), `jwt-${login(req)}`);
+    },
+    "POST /v1/trust/reanchor": (body, req) => {
+      calls.push(["reanchor", login(req)]);
+      return [200, { trustId: randomUUID(), delta: "d", plan_hash: "h" }];
+    },
+    ...extraRoutes,
+  });
+  const dataDir = await mkdtemp(path.join(os.tmpdir(), "keeper-two-logins-"));
+  t.after(async () => {
+    await backend.close();
+    await rm(dataDir, { recursive: true, force: true });
+  });
+  const env = {
+    CLAUDE_PLUGIN_DATA: dataDir,
+    ARMORIQ_ENV: "local",
+    ARMORIQ_ORG_MODE: "enforce",
+    ARMORIQ_BACKEND_URL: backend.url,
+    ARMORIQ_CSRG_URL: backend.url,
+    ARMORIQ_PROXY_URL: backend.url,
+  };
+  const A = loadConfigWithLogins([{ backend: backend.url, apiKey: KEY_A }], env);
+  const B = loadConfigWithLogins([{ backend: backend.url, apiKey: KEY_B }], env);
+  return { calls, A, B };
+}
+
+// regression: #636
+test("a session open across a login change is minted again by the new login, never re-anchored with the old token", async (t) => {
+  const { calls, A, B } = await twoLogins(t);
+  const sessionId = randomUUID();
+  const read = () => JSON.parse(readFileSync(A.runtimeFile, "utf8")).sessions[sessionId];
+  await updateRuntimeLocked(A.runtimeFile, (state) => {
+    state.sessions[sessionId] = {
+      updatedAt: Math.floor(Date.now() / 1000),
+      keeper: keeperRequest(null, PLAN, { login: keeperLogin(A) }),
+    };
+  });
+  await daemonTick([A]);
+  assert.equal(read().keeper.state.kind, "active");
+  calls.length = 0;
+
+  const samePlan = keeperRequest(read(), PLAN, { login: keeperLogin(B) });
+  assert.equal(samePlan?.state.kind, "pending", "the same plan under B is minted again, not kept");
+  const NEW_PLAN = { goal: "edit a file", steps: [{ action: "Edit", mcp: "claude-code" }] };
+  const newPlan = keeperRequest(read(), NEW_PLAN, { login: keeperLogin(B) });
+  assert.equal(newPlan.state.kind, "pending", "a new plan under B is minted, not re-anchored");
+  assert.equal(newPlan.state.token, undefined, "A's token is not carried");
+
+  await updateRuntimeLocked(A.runtimeFile, (state) => {
+    state.sessions[sessionId] = { ...state.sessions[sessionId], keeper: newPlan };
+  });
+  await daemonTick([A, B]);
+  assert.deepEqual(calls, [["mint", "B"]]);
+  assert.equal(read().keeper.login, keeperLogin(B));
+  assert.match(read().intentTokenRaw, /jwt-B/);
+  assert.equal(read().apiKeyPrefix, KEY_B.slice(0, 16));
+});
+
+// regression: #637
+test("SessionEnd under a new login queues the revoke for the login that minted the token", async (t) => {
+  const revokes = [];
+  const { A, B } = await twoLogins(t, {
+    "POST /v1/trust/revoke": (body, req) => {
+      revokes.push(String(req.headers["x-api-key"] ?? "").includes(KEY_A) ? "A" : "B");
+      return [200, { trustId: randomUUID(), delta: "d" }];
+    },
+  });
+  const sessionId = randomUUID();
+  await updateRuntimeLocked(B.runtimeFile, (state) => {
+    state.sessions[sessionId] = {
+      updatedAt: Math.floor(Date.now() / 1000),
+      intentTokenRaw: JSON.stringify({ tokenId: "tok-a", jwtToken: "jwt-A", planId: "p1" }),
+      expiresAt: Math.floor(Date.now() / 1000) + 3600,
+      keeper: {
+        generation: 1,
+        lastActivityAt: Date.now(),
+        login: keeperLogin(A),
+        state: { kind: "active" },
+      },
+    };
+  });
+
+  await handleSessionEnd(
+    { hook_event_name: "SessionEnd", session_id: sessionId },
+    { ...B, autoRevokeOnEnd: true }
+  );
+  const line = JSON.parse(readFileSync(path.join(B.dataDir, "revoke-requests.jsonl"), "utf8"));
+  assert.equal(line.login, keeperLogin(A));
+  await sendQueuedRevokesFor(B);
+  assert.deepEqual(revokes, [], "B leaves A's revoke queued");
+  await sendQueuedRevokesFor(A);
+  assert.deepEqual(revokes, ["A"]);
+});
+
+// regression: #638
+test("the keeper record a PreToolUse hook writes carries the hook's login", async (t) => {
+  const backend = await startBackend({ "POST /v1/tokens": () => csrgToken(randomUUID()) });
+  const { hook, dataDir, sessionId } = await startHookSession(t, backend);
+  await hook({ hook_event_name: "PreToolUse", tool_name: "Bash", tool_input: { command: "ls" } });
+  const record = JSON.parse(readFileSync(path.join(dataDir, "runtime.json"), "utf8")).sessions[
+    sessionId
+  ]?.keeper;
+  assert.equal(record?.login, keeperLogin({ backendEndpoint: backend.url, apiKey: API_KEY }));
 });
