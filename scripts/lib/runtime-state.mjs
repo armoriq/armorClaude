@@ -158,8 +158,17 @@ function merged(ours, disk) {
  * another hook's write in between is kept. Nothing here waits on the network.
  */
 export async function saveRuntimeState(runtimeFilePath, runtimeState) {
+  await updateRuntimeLocked(runtimeFilePath, (state) => merged(runtimeState, state));
+}
+
+/**
+ * Reads runtime.json under its lock, lets `change` edit it (or return a replacement) and writes it
+ * back before releasing the lock. `change` must not wait on the network.
+ */
+export async function updateRuntimeLocked(runtimeFilePath, change) {
   await withFileLock(`${runtimeFilePath}.lock`, async () => {
-    const state = merged(runtimeState, await loadRuntimeState(runtimeFilePath));
+    const current = await loadRuntimeState(runtimeFilePath);
+    const state = change(current) ?? current;
     const before = Object.keys(state.sessions);
     pruneSessions(state);
     const pruned = before.filter((id) => !Object.hasOwn(state.sessions, id));
