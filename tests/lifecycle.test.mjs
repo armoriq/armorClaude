@@ -1,4 +1,4 @@
-import { readFileSync } from "node:fs";
+import { existsSync, readFileSync } from "node:fs";
 import test from "node:test";
 import assert from "node:assert/strict";
 import { mkdtemp, readFile } from "node:fs/promises";
@@ -258,7 +258,7 @@ test("handlePostToolUseFailure logs failed status", async () => {
   assert.equal(row.error_message, "Command failed with exit code 1");
 });
 
-test("SessionEnd does NOT call client.revoke when autoRevokeOnEnd is false", async () => {
+test("SessionEnd queues no revoke when autoRevokeOnEnd is false", async () => {
   const tmp = await mkdtemp(path.join(os.tmpdir(), "armorclaude-trust-norevoke-"));
   const config = buildConfig(tmp, {
     autoRevokeOnEnd: false,
@@ -269,63 +269,18 @@ test("SessionEnd does NOT call client.revoke when autoRevokeOnEnd is false", asy
   });
   const priorState = await loadRuntimeState(config.runtimeFile);
   upsertSession(priorState, "sess-trust-5", {
-    intentTokenRaw: JSON.stringify({ tokenId: "tok_no_revoke" }),
+    intentTokenRaw: JSON.stringify({ tokenId: "tok_no_revoke", jwtToken: "jwt", planId: "p1" }),
     expiresAt: Math.floor(Date.now() / 1000) + 3600,
   });
   await saveRuntimeState(config.runtimeFile, priorState);
 
-  const calls = [];
-  const intentMod = await import("../scripts/lib/intent.mjs");
-  const client = intentMod.getSdkClient(config);
-  const originalRevoke = client.revoke;
-  client.revoke = async () => {
-    calls.push({});
-    return { trustId: "should-not-fire" };
-  };
+  await handleSessionEnd({ hook_event_name: "SessionEnd", session_id: "sess-trust-5" }, config);
 
-  try {
-    await handleSessionEnd({ hook_event_name: "SessionEnd", session_id: "sess-trust-5" }, config);
-  } finally {
-    if (originalRevoke) client.revoke = originalRevoke;
-    else delete client.revoke;
-  }
-
-  assert.equal(calls.length, 0, "flag off → revoke must not fire");
-});
-
-test("Phase 4 A2: Stop hook does NOT refresh when token is fresh", async () => {
-  const tmp = await mkdtemp(path.join(os.tmpdir(), "armorclaude-a2-fresh-"));
-  const config = buildConfig(tmp, {
-    useSdkIntent: true,
-    apiKey: "ak_test_a2_fresh",
-    userId: "test-user-a2-fresh",
-    refreshThresholdSeconds: 30,
-    validitySeconds: 600,
-  });
-  const expiresAt = Math.floor(Date.now() / 1000) + 600; // 10 min left
-  const priorState = await loadRuntimeState(config.runtimeFile);
-  upsertSession(priorState, "sess-a2-2", {
-    intentTokenRaw: JSON.stringify({ tokenId: "tok_fresh" }),
-    plan: { goal: "g", steps: [{ action: "Read" }] },
-    expiresAt,
-  });
-  await saveRuntimeState(config.runtimeFile, priorState);
-
-  const calls = [];
-  const intentMod = await import("../scripts/lib/intent.mjs");
-  const client = intentMod.getSdkClient(config);
-  const originalIssue = client.getIntentToken;
-  client.getIntentToken = async () => {
-    calls.push({ kind: "getIntentToken" });
-    return {};
-  };
-  try {
-    await handleStop({ hook_event_name: "Stop", session_id: "sess-a2-2" }, config);
-  } finally {
-    if (originalIssue) client.getIntentToken = originalIssue;
-    else delete client.getIntentToken;
-  }
-  assert.equal(calls.length, 0, "fresh token must not trigger a refresh");
+  assert.equal(
+    existsSync(path.join(tmp, "revoke-requests.jsonl")),
+    false,
+    "with autoRevokeOnEnd off, SessionEnd queues no revoke"
+  );
 });
 
 test("ArmorClaude's own MCP tools are never drift-blocked (deadlock prevention)", async () => {

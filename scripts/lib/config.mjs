@@ -9,7 +9,7 @@ import {
   orgMonitorFor,
   orgMonitorNoticesFor,
 } from "./org-mode.mjs";
-import { sdkModule } from "./sdk.mjs";
+import { plugin } from "./edge.mjs";
 
 const PRODUCT = "armorclaude";
 const DEV_PLUGIN_DATA = `${PRODUCT}-dev-armoriq`;
@@ -139,7 +139,7 @@ export function loadConfig(env = process.env) {
         ? "https://iap.armoriq.ai"
         : "https://iap-staging.armoriq.ai";
 
-  const login = sdkModule("credentials").loadLoginContext({
+  const login = plugin().loadLoginContext({
     backend: backendEndpoint,
     product: PRODUCT,
   });
