@@ -4,7 +4,7 @@ import path from "node:path";
 import { z } from "zod";
 import { loadConfig } from "./lib/config.mjs";
 import { ensurePrivateDir, writeJson } from "./lib/fs-store.mjs";
-import { extractAllowedActions, getSdkClient, requestIntent } from "./lib/intent.mjs";
+import { extractAllowedActions, getSdkClient } from "./lib/intent.mjs";
 import { delegateSubtreeViaSdk, reanchorViaSdk, revokeViaSdk } from "./lib/iap-service.mjs";
 import {
   loadRuntimeState,
@@ -152,43 +152,28 @@ async function run() {
         }
       }
 
-      // Send to ArmorIQ for signed intent token (if SDK/endpoint configured)
-      let intentResult = { skipped: true };
+      // The daemon's keeper signs the plan in the background; the next tool call hands it over.
       let policyHash = "";
-      if (config.apiKey) {
-        try {
-          const policyState = await loadPolicyState(config.policyFile);
-          policyHash = computePolicyHash(policyState.policy);
-          intentResult = await requestIntent(config, {
-            prompt: parsed.data.goal,
-            plan,
-            session_id: sessionId || "mcp",
-            policy_hash: policyHash,
-            policy: policyState.policy,
-            validitySeconds: config.validitySeconds,
-            metadata: { source: "claude-code", planning: "claude-registered" },
-          });
-        } catch (err) {
-          const msg = err instanceof Error ? err.message : String(err);
-          process.stderr.write(`[armorclaude] intent capture in register_intent_plan: ${msg}\n`);
-        }
+      try {
+        policyHash = computePolicyHash((await loadPolicyState(config.policyFile)).policy);
+      } catch {
+        /* no readable policy: the plan is recorded without a policy hash */
       }
 
       const pendingFile = sessionId ? `pending-plan.${sessionId}.json` : "pending-plan.json";
       const pendingPath = path.join(config.dataDir, pendingFile);
       await writeJson(pendingPath, {
         sessionId: sessionId || undefined,
-        plan: intentResult.plan || plan,
-        tokenRaw: intentResult.tokenRaw || "",
-        allowedActions: Array.from(extractAllowedActions(intentResult.plan || plan)),
-        expiresAt: intentResult.expiresAt,
+        plan,
+        tokenRaw: "",
+        allowedActions: Array.from(extractAllowedActions(plan)),
         policyHash,
         intentPolicyCompilerVersion: INTENT_POLICY_COMPILER_VERSION,
         registeredAt: Date.now(),
       });
 
-      const tokenInfo = intentResult.tokenRaw
-        ? `Token valid ${config.validitySeconds}s.`
+      const tokenInfo = config.apiKey
+        ? "ArmorIQ signs it in the background."
         : "No ArmorIQ backend configured — plan stored locally.";
 
       return toTextResult(`Intent registered: ${plan.steps.length} steps. ${tokenInfo}`, {

@@ -54,7 +54,7 @@ function buildFallbackPlan(payload) {
   return plan;
 }
 
-function resolvePlan(payload) {
+export function resolvePlan(payload) {
   if (isPlainObject(payload.plan)) {
     return payload.plan;
   }

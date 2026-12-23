@@ -178,12 +178,31 @@ async function shipAudit(reason) {
   }
 }
 
+// A row written before its session's mint gets the minted plan id; while the keeper is still
+// minting, the queue holds that session's rows (at most 30 s).
+function planIdOf(cfg) {
+  let sessions = {};
+  try {
+    sessions = JSON.parse(readFileSync(cfg.runtimeFile, "utf8")).sessions ?? {};
+  } catch {
+    // No runtime file yet: rows go as they are.
+  }
+  return (sessionId) => {
+    const state = sessions[sessionId]?.keeper?.state;
+    if (state?.kind === "pending") return "pending";
+    return state?.token?.planId;
+  };
+}
+
 // The SDK's queue reads the WAL's files, sends through the proxy, re-queues rows conmap deferred
 // and quarantines rows it calls invalid; a key, quota or edge error keeps every row.
 async function shipLogin(cfg, reason) {
   const edge = edgeFor(cfg, { inProcessHook: false });
   if (edge.kind !== "ready") return;
-  const queue = plugin().auditQueue(edge, cfg.dataDir, { batchRows: AUDIT_FLUSH_THRESHOLD });
+  const queue = plugin().auditQueue(edge, cfg.dataDir, {
+    batchRows: AUDIT_FLUSH_THRESHOLD,
+    resolvePlanId: planIdOf(cfg),
+  });
   try {
     while ((await queue.drainOnce()).status === "sent");
   } catch (err) {
