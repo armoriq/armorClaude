@@ -37,8 +37,9 @@ export async function startBackend(routes = {}) {
         body,
         client: req.headers["x-armoriq-client"],
         monitorAware: req.headers["x-armoriq-monitor-aware"],
+        transport: req.headers["x-armoriq-transport"],
       });
-      if (route === "POST /iap/audit/batch") {
+      if (route === "POST /v1/audit" && req.headers["x-armoriq-transport"]) {
         auditRows.push(...body.rows);
         res.writeHead(200, { "content-type": "application/json" });
         res.end(JSON.stringify({ written: body.rows.length, failures: [] }));
@@ -83,6 +84,7 @@ export async function startHookSession(t, backend, extraEnv = {}) {
     ARMORIQ_ORG_MODE: "enforce",
     ARMORIQ_BACKEND_URL: backend.url,
     ARMORIQ_CSRG_URL: backend.url,
+    ARMORIQ_PROXY_URL: backend.url,
     ...(process.env.NODE_OPTIONS ? { NODE_OPTIONS: process.env.NODE_OPTIONS } : {}),
     ...extraEnv,
   };

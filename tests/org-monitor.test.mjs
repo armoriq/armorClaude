@@ -68,7 +68,7 @@ for (const [label, active] of [
     const told = (route) =>
       backend.requests.filter((r) => r.route === route).map((r) => r.monitorAware);
     assert.deepEqual([...new Set(told("GET /policies/profiles/active"))], ["1"]);
-    assert.deepEqual([...new Set(told("POST /iap/audit/batch"))], ["1"]);
+    assert.deepEqual([...new Set(told("POST /v1/audit"))], ["1"]);
   });
 }
 

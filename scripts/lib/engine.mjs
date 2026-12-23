@@ -333,9 +333,9 @@ function isPluginPlumbingTool(toolName) {
   return PLUGIN_PLUMBING_TOOLS.has(norm);
 }
 
-// Routes daemon, then WAL, then synchronous HTTP; returns which one was used.
-async function emitAudit({ dto: row, config, iapService }) {
-  const { createAuditWal, fitAuditRow, loginTag } = await import("./audit-wal.mjs");
+// Routes the row to the daemon, else appends it to the login's queue; a hook never sends it itself.
+async function emitAudit({ dto: row, config }) {
+  const { fitAuditRow } = await import("./audit-wal.mjs");
   let dto;
   try {
     dto = fitAuditRow({ ...row, capability: capabilityOf(row.tool) });
@@ -356,18 +356,16 @@ async function emitAudit({ dto: row, config, iapService }) {
       debugLog(config, `audit daemon enqueue failed: ${err?.message ?? err}`);
     }
   }
-  if (config.auditWal) {
-    try {
-      const login = loginTag(config.backendEndpoint, config.apiKey);
-      const wal = createAuditWal({ dataDir: config.dataDir, login });
-      await wal.appendLine(dto);
-      return "written (wal)";
-    } catch (err) {
-      debugLog(config, `audit WAL append failed: ${err?.message ?? err}`);
-    }
+  try {
+    const { edgeFor, plugin } = await import("./edge.mjs");
+    const edge = edgeFor(config, { inProcessHook: true });
+    if (edge.kind !== "ready") return "dropped (signed out)";
+    plugin().auditQueue(edge, config.dataDir).append(dto);
+    return "written (queue)";
+  } catch (err) {
+    debugLog(config, `audit queue append failed: ${err?.message ?? err}`);
+    return "dropped (queue unwritable)";
   }
-  await iapService.createAuditLog(dto);
-  return "sent (http)";
 }
 
 /** Wire fields conmap-auto reads at audit ingest. */

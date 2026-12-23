@@ -1,3 +1,4 @@
+import { readFileSync } from "node:fs";
 import test from "node:test";
 import assert from "node:assert/strict";
 import { mkdtemp, readFile } from "node:fs/promises";
@@ -19,6 +20,22 @@ import {
   getTrustOps,
 } from "../scripts/lib/runtime-state.mjs";
 import { savePolicyState } from "../scripts/lib/policy.mjs";
+import { loginTag } from "../scripts/lib/audit-wal.mjs";
+
+// A hook never sends audit itself: it appends to the login's queue, which the daemon drains.
+const queuedRows = (config) =>
+  readFileSync(
+    path.join(
+      config.dataDir,
+      "audit",
+      loginTag(config.backendEndpoint, config.apiKey),
+      "current.jsonl"
+    ),
+    "utf8"
+  )
+    .trim()
+    .split("\n")
+    .map((line) => JSON.parse(line));
 
 function buildConfig(tmpDir, overrides = {}) {
   return {
@@ -128,33 +145,20 @@ test("handlePostToolUse sends audit when enabled", async () => {
     await saveRuntimeState(config.runtimeFile, rs);
   }
 
-  const originalFetch = globalThis.fetch;
-  let capturedPayload;
-  globalThis.fetch = async (_url, options) => {
-    capturedPayload = JSON.parse(options.body);
-    return new Response(JSON.stringify({ audit_id: "a1", iap_sync_status: "ok" }), {
-      status: 200,
-      headers: { "content-type": "application/json" },
-    });
-  };
-
-  try {
-    const output = await handlePostToolUse(
-      {
-        hook_event_name: "PostToolUse",
-        session_id: "sess-5",
-        tool_name: "Read",
-        tool_input: { file_path: "test.txt" },
-        tool_response: { content: "hello" },
-      },
-      config
-    );
-    assert.equal(output, null);
-    assert.equal(capturedPayload.action, "Read");
-    assert.equal(capturedPayload.status, "success");
-  } finally {
-    globalThis.fetch = originalFetch;
-  }
+  const output = await handlePostToolUse(
+    {
+      hook_event_name: "PostToolUse",
+      session_id: "sess-5",
+      tool_name: "Read",
+      tool_input: { file_path: "test.txt" },
+      tool_response: { content: "hello" },
+    },
+    config
+  );
+  assert.equal(output, null);
+  const [row] = queuedRows(config);
+  assert.equal(row.action, "Read");
+  assert.equal(row.status, "success");
 });
 
 test("handlePostToolUse records a session-scoped audit in all-allow mode (no token)", async () => {
@@ -170,41 +174,25 @@ test("handlePostToolUse records a session-scoped audit in all-allow mode (no tok
     mcpName: "claude-code",
   });
 
-  const originalFetch = globalThis.fetch;
-  let capturedPayload;
-  let capturedUrl;
-  globalThis.fetch = async (url, options) => {
-    capturedUrl = String(url);
-    capturedPayload = JSON.parse(options.body);
-    return new Response(JSON.stringify({ audit_id: "a2", iap_sync_status: "ok" }), {
-      status: 200,
-      headers: { "content-type": "application/json" },
-    });
-  };
-
-  try {
-    const output = await handlePostToolUse(
-      {
-        hook_event_name: "PostToolUse",
-        session_id: "sess-aa",
-        tool_name: "Read",
-        tool_input: { file_path: "x.txt" },
-        tool_response: { content: "hi" },
-      },
-      config
-    );
-    assert.equal(output, null);
-    assert.ok(capturedUrl.endsWith("/iap/audit"), `posted to ${capturedUrl}`);
-    assert.equal(capturedPayload.action, "Read");
-    assert.equal(capturedPayload.status, "success");
-    assert.equal(capturedPayload.token, undefined, "all-allow row carries no token");
-    assert.equal(capturedPayload.session_id, "sess-aa");
-    assert.equal(capturedPayload.user_id, "u1");
-    assert.equal(capturedPayload.agent_id, "a1");
-    assert.equal(capturedPayload.step_index, -1);
-  } finally {
-    globalThis.fetch = originalFetch;
-  }
+  const output = await handlePostToolUse(
+    {
+      hook_event_name: "PostToolUse",
+      session_id: "sess-aa",
+      tool_name: "Read",
+      tool_input: { file_path: "x.txt" },
+      tool_response: { content: "hi" },
+    },
+    config
+  );
+  assert.equal(output, null);
+  const [row] = queuedRows(config);
+  assert.equal(row.action, "Read");
+  assert.equal(row.status, "success");
+  assert.equal(row.token, undefined, "all-allow row carries no token");
+  assert.equal(row.session_id, "sess-aa");
+  assert.equal(row.user_id, "u1");
+  assert.equal(row.agent_id, "a1");
+  assert.equal(row.step_index, -1);
 });
 
 test("handlePostToolUse still skips audit with no token when NOT all-allow (enforce)", async () => {
@@ -257,32 +245,19 @@ test("handlePostToolUseFailure logs failed status", async () => {
     await saveRuntimeState(config.runtimeFile, rs);
   }
 
-  const originalFetch = globalThis.fetch;
-  let capturedPayload;
-  globalThis.fetch = async (_url, options) => {
-    capturedPayload = JSON.parse(options.body);
-    return new Response(JSON.stringify({ audit_id: "a2", iap_sync_status: "ok" }), {
-      status: 200,
-      headers: { "content-type": "application/json" },
-    });
-  };
-
-  try {
-    await handlePostToolUseFailure(
-      {
-        hook_event_name: "PostToolUseFailure",
-        session_id: "sess-6",
-        tool_name: "Bash",
-        tool_input: { command: "exit 1" },
-        error: "Command failed with exit code 1",
-      },
-      config
-    );
-    assert.equal(capturedPayload.status, "failed");
-    assert.equal(capturedPayload.error_message, "Command failed with exit code 1");
-  } finally {
-    globalThis.fetch = originalFetch;
-  }
+  await handlePostToolUseFailure(
+    {
+      hook_event_name: "PostToolUseFailure",
+      session_id: "sess-6",
+      tool_name: "Bash",
+      tool_input: { command: "exit 1" },
+      error: "Command failed with exit code 1",
+    },
+    config
+  );
+  const [row] = queuedRows(config);
+  assert.equal(row.status, "failed");
+  assert.equal(row.error_message, "Command failed with exit code 1");
 });
 
 test("PreToolUse appends ReAnchor trust op when pending plan differs from cached", async () => {

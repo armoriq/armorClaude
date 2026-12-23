@@ -27,7 +27,7 @@ async function switchableBackend() {
       if (backend.mode === "401") return reply(401, { message: "Invalid or expired API key" });
       if (route.startsWith("GET /policy/bundles/current"))
         return reply(200, { orgId: "o", agents: [] });
-      if (route === "POST /iap/audit/batch") {
+      if (route === "POST /v1/audit") {
         const { rows } = JSON.parse(Buffer.concat(chunks).toString("utf8"));
         auditRows.push(...rows);
         return reply(200, { written: rows.length, failures: [] });
