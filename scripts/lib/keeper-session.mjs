@@ -24,6 +24,7 @@ export function keeperRequest(session, plan, { policy, policyHash, force = false
       state: {
         kind: "pending_reanchor",
         plan,
+        ...(state.mint ? { mint: state.mint } : {}),
         token: state.token,
         receivedAt: state.receivedAt,
         validitySeconds: state.validitySeconds,
