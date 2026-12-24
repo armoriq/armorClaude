@@ -1,6 +1,4 @@
 import { createRequire } from "node:module";
-import { homedir } from "node:os";
-import { existsSync } from "node:fs";
 import path from "node:path";
 import { claudeConfigDir } from "./claude-paths.mjs";
 import { parseBoolean } from "./common.mjs";
@@ -11,7 +9,7 @@ import {
   orgMonitorFor,
   orgMonitorNoticesFor,
 } from "./org-mode.mjs";
-import { sdkModule } from "./sdk.mjs";
+import { plugin } from "./edge.mjs";
 
 const PRODUCT = "armorclaude";
 const DEV_PLUGIN_DATA = `${PRODUCT}-dev-armoriq`;
@@ -74,6 +72,7 @@ export const REQUEST_CONFIG_KEYS = [
   "loginHistory",
   "hadUnusableKey",
   "backendEndpoint",
+  "proxyEndpoint",
   "observabilityEnabled",
   "observabilityEndpoint",
   "observabilityProduct",
@@ -88,8 +87,8 @@ export const REQUEST_CONFIG_KEYS = [
 
 const USABLE_KEY = /^ak_(test|live|claw)_/;
 
-export function loginEnforcement(apiKey, localMock, orgMonitor = false, orgModeUnknown = false) {
-  const connected = localMock || USABLE_KEY.test(apiKey);
+export function loginEnforcement(apiKey, orgMonitor = false, orgModeUnknown = false) {
+  const connected = USABLE_KEY.test(apiKey);
   return {
     mode: connected ? "enforce" : "monitor",
     intentRequired: connected && !orgMonitor,
@@ -124,18 +123,9 @@ export function loadConfig(env = process.env) {
   const runtimeFile = env.ARMORCLAUDE_RUNTIME_FILE?.trim() || path.join(dataDir, "runtime.json");
 
   // ── Endpoints ──
-  // Local mock mode: enabled by env var OR presence of ~/.armoriq/local-mode file.
-  // File-based flag avoids shell env var gymnastics on Windows.
-  // Delete ~/.armoriq/local-mode to restore production mode.
-  const localModeFile = path.join(homedir(), ".armoriq", "local-mode");
-  const requestedEnv =
+  const activeEnv =
     normalizeArmoriqEnv(env.ARMORIQ_ENV) ||
     (path.basename(dataDir) === DEV_PLUGIN_DATA ? "staging" : "production");
-  const localMock =
-    parseBoolean(env.ARMORIQ_LOCAL_MOCK, false) ||
-    existsSync(localModeFile) ||
-    requestedEnv === "local";
-  const activeEnv = localMock ? "local" : requestedEnv;
   const backendEndpoint =
     activeEnv === "local"
       ? env.ARMORIQ_BACKEND_URL?.trim() || "http://localhost:8000"
@@ -149,7 +139,7 @@ export function loadConfig(env = process.env) {
         ? "https://iap.armoriq.ai"
         : "https://iap-staging.armoriq.ai";
 
-  const login = sdkModule("credentials").loadLoginContext({
+  const login = plugin().loadLoginContext({
     backend: backendEndpoint,
     product: PRODUCT,
   });
@@ -177,10 +167,7 @@ export function loadConfig(env = process.env) {
   const keyLooksUsable = USABLE_KEY.test(apiKey);
   const hadUnusableKey = Boolean(apiKey) && !keyLooksUsable;
   if (hadUnusableKey) apiKey = "";
-  // Effective key handed to the SDK. In local mock use a placeholder the SDK's
-  // key-format check accepts (the mock server ignores auth). Everything that
-  // keys off "do we have a working credential" uses this.
-  const effectiveApiKey = apiKey || (localMock ? "ak_test_localmock000000000000" : "");
+  const effectiveApiKey = apiKey;
 
   const config = {
     // Paths / endpoints
@@ -191,6 +178,8 @@ export function loadConfig(env = process.env) {
     armoriqEnv: activeEnv,
     backendEndpoint,
     csrgEndpoint,
+    // Empty: the SDK pairs the proxy with the login origin, as it does for staging and production.
+    proxyEndpoint: env.ARMORIQ_PROXY_URL?.trim() || "",
 
     // ── Observability: ON by default (opt out via `disable_observability`
     //    plugin option / ARMORIQ_OBSERVABILITY_DISABLED). Additive + no-op
@@ -200,8 +189,7 @@ export function loadConfig(env = process.env) {
     observabilityProduct: "armorclaude",
     usageSyncEnabled: !observabilityDisabled && !usageSyncDisabled && Boolean(effectiveApiKey),
 
-    // The login profile's key (see effectiveApiKey above: a bad-format key is
-    // dropped, and local mock substitutes an SDK-accepted placeholder).
+    // The login profile's key; a bad-format key is dropped above.
     apiKey: effectiveApiKey,
     orgId,
     auditEnabled: Boolean(effectiveApiKey),
@@ -209,14 +197,12 @@ export function loadConfig(env = process.env) {
 
     ...loginEnforcement(
       effectiveApiKey,
-      localMock,
       orgMonitorFor(dataDir, env),
       orgModeUnknownFor(dataDir, env)
     ),
     orgModeForced: orgModeForced(env),
     orgMonitorNotices: orgMonitorNoticesFor(dataDir, env),
     hadUnusableKey,
-    auditWal: true,
     autoReanchor: true,
     autoRevokeOnEnd: true,
     daemonEnabled: true,
@@ -272,7 +258,7 @@ export function localOnly(config) {
     observabilityEnabled: false,
     usageSyncEnabled: false,
     signedOut: true,
-    ...loginEnforcement("", false),
+    ...loginEnforcement(""),
   };
 }
 

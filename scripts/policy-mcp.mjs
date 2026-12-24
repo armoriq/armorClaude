@@ -4,8 +4,8 @@ import path from "node:path";
 import { z } from "zod";
 import { loadConfig } from "./lib/config.mjs";
 import { ensurePrivateDir, writeJson } from "./lib/fs-store.mjs";
-import { extractAllowedActions, getSdkClient, requestIntent } from "./lib/intent.mjs";
-import { delegateSubtreeViaSdk, reanchorViaSdk, revokeViaSdk } from "./lib/iap-service.mjs";
+import { extractAllowedActions } from "./lib/intent.mjs";
+import { delegateSession, reanchorSession, revokeSession } from "./lib/trust-ops.mjs";
 import {
   loadRuntimeState,
   appendTrustOp,
@@ -152,43 +152,28 @@ async function run() {
         }
       }
 
-      // Send to ArmorIQ for signed intent token (if SDK/endpoint configured)
-      let intentResult = { skipped: true };
+      // The daemon's keeper signs the plan in the background; the next tool call hands it over.
       let policyHash = "";
-      if (config.apiKey) {
-        try {
-          const policyState = await loadPolicyState(config.policyFile);
-          policyHash = computePolicyHash(policyState.policy);
-          intentResult = await requestIntent(config, {
-            prompt: parsed.data.goal,
-            plan,
-            session_id: sessionId || "mcp",
-            policy_hash: policyHash,
-            policy: policyState.policy,
-            validitySeconds: config.validitySeconds,
-            metadata: { source: "claude-code", planning: "claude-registered" },
-          });
-        } catch (err) {
-          const msg = err instanceof Error ? err.message : String(err);
-          process.stderr.write(`[armorclaude] intent capture in register_intent_plan: ${msg}\n`);
-        }
+      try {
+        policyHash = computePolicyHash((await loadPolicyState(config.policyFile)).policy);
+      } catch {
+        /* no readable policy: the plan is recorded without a policy hash */
       }
 
       const pendingFile = sessionId ? `pending-plan.${sessionId}.json` : "pending-plan.json";
       const pendingPath = path.join(config.dataDir, pendingFile);
       await writeJson(pendingPath, {
         sessionId: sessionId || undefined,
-        plan: intentResult.plan || plan,
-        tokenRaw: intentResult.tokenRaw || "",
-        allowedActions: Array.from(extractAllowedActions(intentResult.plan || plan)),
-        expiresAt: intentResult.expiresAt,
+        plan,
+        tokenRaw: "",
+        allowedActions: Array.from(extractAllowedActions(plan)),
         policyHash,
         intentPolicyCompilerVersion: INTENT_POLICY_COMPILER_VERSION,
         registeredAt: Date.now(),
       });
 
-      const tokenInfo = intentResult.tokenRaw
-        ? `Token valid ${config.validitySeconds}s.`
+      const tokenInfo = config.apiKey
+        ? "ArmorIQ signs it in the background."
         : "No ArmorIQ backend configured — plan stored locally.";
 
       return toTextResult(`Intent registered: ${plan.steps.length} steps. ${tokenInfo}`, {
@@ -233,15 +218,6 @@ async function run() {
     return { config, runtimeState, sessionId: chosenId, session: chosen };
   }
 
-  function parseToken(raw) {
-    if (!raw || typeof raw !== "string") return null;
-    try {
-      return JSON.parse(raw);
-    } catch {
-      return null;
-    }
-  }
-
   server.registerTool(
     "trust_revoke",
     {
@@ -264,17 +240,7 @@ async function run() {
       if (!session) {
         return toTextResult("No active session — nothing to revoke.");
       }
-      const intentToken = parseToken(session.intentTokenRaw);
-      if (!intentToken) {
-        return toTextResult(
-          "No parsed intent token on the active session — cannot revoke. " +
-            "Make sure a plan has been registered for this Claude Code session."
-        );
-      }
-      const result = await revokeViaSdk({
-        getClient: getSdkClient,
-        config,
-        intentToken,
+      const result = await revokeSession(config, sessionId, session, {
         reason: args.reason,
         cascade: args.cascade,
       });
@@ -324,22 +290,17 @@ async function run() {
       if (!session) {
         return toTextResult("No active session — nothing to reanchor.");
       }
-      const intentToken = parseToken(session.intentTokenRaw);
-      if (!intentToken) {
-        return toTextResult("No intent token in session state.");
-      }
-      const result = await reanchorViaSdk({
-        getClient: getSdkClient,
+      const result = await reanchorSession(
         config,
-        intentToken,
+        sessionId,
+        session,
         updatedPlan,
-        reason: args.reason || "armorclaude:operator-reanchor",
-      });
+        args.reason || "armorclaude:operator-reanchor"
+      );
       appendTrustOp(runtimeState, sessionId, {
         operation: "ReAnchor",
         trustId: result.trustId,
-        fromHash: result.fromHash,
-        toHash: result.toHash,
+        toHash: result.plan_hash,
         reason: args.reason,
         ok: result.ok,
       });
@@ -348,8 +309,8 @@ async function run() {
         return toTextResult(`Reanchor failed: ${result.error || "unknown error"}`);
       }
       return toTextResult(
-        `ReAnchor recorded. trustId=${result.trustId || "n/a"} delta(${(result.fromHash || "").slice(0, 12)} → ${(result.toHash || "").slice(0, 12)})`,
-        { trustId: result.trustId, fromHash: result.fromHash, toHash: result.toHash }
+        `ReAnchor recorded. trustId=${result.trustId || "n/a"} plan hash ${(result.plan_hash || "").slice(0, 12)}`,
+        { trustId: result.trustId, toHash: result.plan_hash }
       );
     }
   );
@@ -362,10 +323,6 @@ async function run() {
         "Issue a subtree-bounded child token plus a Merkle inclusion proof. " +
         "The sub-agent receives authority confined to the named subtree path.",
       inputSchema: {
-        delegatePublicKey: z
-          .string()
-          .min(1)
-          .describe("Public key of the sub-agent that will hold the child token"),
         subtreePath: z
           .string()
           .min(1)
@@ -376,7 +333,11 @@ async function run() {
           .positive()
           .optional()
           .describe("Override the default validity"),
-        targetAgent: z.string().optional().describe("Human-readable label for the sub-agent"),
+        delegateAgentId: z.string().optional().describe("Names the child token's agent"),
+        delegateApiKeyId: z
+          .string()
+          .optional()
+          .describe("The child's key, an active key of your org; defaults to yours"),
       },
     },
     async (args) => {
@@ -384,25 +345,16 @@ async function run() {
       if (!session) {
         return toTextResult("No active session — nothing to delegate.");
       }
-      const intentToken = parseToken(session.intentTokenRaw);
-      if (!intentToken) {
-        return toTextResult("No intent token in session state.");
-      }
-      const result = await delegateSubtreeViaSdk({
-        getClient: getSdkClient,
-        config,
-        intentToken,
-        opts: {
-          delegatePublicKey: args.delegatePublicKey,
-          subtreePath: args.subtreePath,
-          validitySeconds: args.validitySeconds,
-          targetAgent: args.targetAgent,
-        },
+      const result = await delegateSession(config, session, {
+        subtreePath: args.subtreePath,
+        validitySeconds: args.validitySeconds,
+        delegateAgentId: args.delegateAgentId,
+        delegateApiKeyId: args.delegateApiKeyId,
       });
       appendTrustOp(runtimeState, sessionId, {
         operation: "Delegate",
         trustId: result.trustId,
-        reason: `delegate to ${args.targetAgent || args.delegatePublicKey.slice(0, 16)}…`,
+        reason: `delegate ${args.subtreePath} to ${args.delegateAgentId || "this key"}`,
         ok: result.ok,
       });
       await saveRuntimeState(config.runtimeFile, runtimeState);
@@ -410,15 +362,8 @@ async function run() {
         return toTextResult(`Delegate failed: ${result.error || "unknown error"}`);
       }
       return toTextResult(
-        `Delegation issued. trustId=${result.trustId || "n/a"} subtreePath=${args.subtreePath} (delegationId=${result.delegationId || "n/a"})`,
-        {
-          trustId: result.trustId,
-          delegationId: result.delegationId,
-          subtreeRoot: result.subtreeRoot,
-          inclusionProofLength: Array.isArray(result.inclusionProof)
-            ? result.inclusionProof.length
-            : 0,
-        }
+        `Delegation issued. trustId=${result.trustId || "n/a"} subtreePath=${args.subtreePath}`,
+        { trustId: result.trustId, delegatedToken: result.delegatedToken?.jwtToken ?? null }
       );
     }
   );

@@ -120,7 +120,7 @@ test("loadConfig: ARMORIQ_ENV=development allows local endpoint overrides", () =
 test("confirm pushes to backend in OPA mode", async () => {
   let syncCalled = false;
   const { server, url } = await startMockCsrg((req, res) => {
-    if (req.url?.includes("/policies/profiles/")) syncCalled = true;
+    if (req.url?.includes("/v1/policy/profiles/")) syncCalled = true;
     res.writeHead(200, { "Content-Type": "application/json" });
     res.end(JSON.stringify({ ok: true }));
   });
@@ -130,6 +130,7 @@ test("confirm pushes to backend in OPA mode", async () => {
       enforcementEngine: "opa",
       apiKey: "test-key",
       backendEndpoint: url,
+      proxyEndpoint: url,
     });
     await seedPolicy(config);
 

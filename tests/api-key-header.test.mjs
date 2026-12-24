@@ -13,7 +13,7 @@ async function guardedBackend() {
         res.writeHead(status, { "content-type": "application/json" });
         res.end(JSON.stringify(body));
       };
-      if (req.url !== "/iap/audit/batch") return reply(404, {});
+      if (req.url !== "/v1/audit") return reply(404, {});
       const named = (name) =>
         req.rawHeaders.filter((_, i) => i % 2 === 0 && req.rawHeaders[i].toLowerCase() === name)
           .length;
@@ -41,7 +41,7 @@ async function guardedBackend() {
   };
 }
 
-test("backend calls send the API key once in x-api-key and once as a Bearer token", async (t) => {
+test("audit uploads send the API key once, in x-api-key, through the proxy", async (t) => {
   const backend = await guardedBackend();
   const { hook } = await startHookSession(t, backend);
   await hook({ hook_event_name: "SessionStart", source: "startup" });
@@ -51,8 +51,8 @@ test("backend calls send the API key once in x-api-key and once as a Bearer toke
   await waitFor(() => backend.audits.length > 0, 15_000, "an audit upload");
   assert.deepEqual(backend.audits[0], {
     apiKey: API_KEY,
-    authorization: `Bearer ${API_KEY}`,
+    authorization: undefined,
     apiKeyHeaders: 1,
-    authorizationHeaders: 1,
+    authorizationHeaders: 0,
   });
 });

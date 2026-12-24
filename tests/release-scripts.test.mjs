@@ -55,28 +55,31 @@ function changedLines(dir, file) {
 }
 
 test("release:version sets the version in all four places and leaves plugin.json alone", () => {
+  // The next minor after this tree's version, so the bump changes lines on a release branch too.
+  const [major, minor] = json(repo, "package.json").version.split(".").map(Number);
+  const NEXT = `${major}.${minor + 1}.0`;
   const dir = copyRepo();
-  const res = run(versionScript, ["0.3.0", "--date", "2026-10-13"], dir);
+  const res = run(versionScript, [NEXT, "--date", "2026-10-13"], dir);
   assert.equal(res.status, 0, res.stderr);
-  assert.equal(json(dir, "package.json").version, "0.3.0");
-  assert.equal(json(dir, "package-lock.json").version, "0.3.0");
-  assert.equal(json(dir, "package-lock.json").packages[""].version, "0.3.0");
+  assert.equal(json(dir, "package.json").version, NEXT);
+  assert.equal(json(dir, "package-lock.json").version, NEXT);
+  assert.equal(json(dir, "package-lock.json").packages[""].version, NEXT);
   assert.equal(json(dir, ".claude-plugin/plugin.json").version, undefined);
   const market = json(dir, ".claude-plugin/marketplace.json");
-  assert.equal(market.plugins.find((p) => p.name === "armorclaude").version, "0.3.0");
+  assert.equal(market.plugins.find((p) => p.name === "armorclaude").version, NEXT);
   assert.equal(market.plugins.find((p) => p.name === "armorclaude-dev").version, undefined);
   assert.equal(
     market.metadata.version,
     json(repo, ".claude-plugin/marketplace.json").metadata.version
   );
-  assert.deepEqual(changedLines(dir, "package.json"), ['  "version": "0.3.0",']);
+  assert.deepEqual(changedLines(dir, "package.json"), [`  "version": "${NEXT}",`]);
   assert.deepEqual(changedLines(dir, "package-lock.json"), [
-    '  "version": "0.3.0",',
-    '      "version": "0.3.0",',
+    `  "version": "${NEXT}",`,
+    `      "version": "${NEXT}",`,
   ]);
   assert.deepEqual(changedLines(dir, ".claude-plugin/plugin.json"), []);
   assert.deepEqual(changedLines(dir, ".claude-plugin/marketplace.json"), [
-    '      "version": "0.3.0",',
+    `      "version": "${NEXT}",`,
   ]);
 });
 

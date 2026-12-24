@@ -7,7 +7,7 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import { daemonLogPath } from "../scripts/lib/daemon-log.mjs";
 import { savePolicyState } from "../scripts/lib/policy.mjs";
-import { startBackend, startHookSession, waitFor } from "./helpers/hook-session.mjs";
+import { startBackend, startHookSession, waitFor, csrgToken } from "./helpers/hook-session.mjs";
 
 const POLICY_DOCUMENT = JSON.parse(
   readFileSync(new URL("./fixtures/v2-agent-policy.json", import.meta.url), "utf8")
@@ -31,27 +31,23 @@ const BUNDLE = {
   ],
 };
 
-function tokenReply(planId) {
-  return [
-    200,
-    {
-      success: true,
-      plan_id: planId,
-      plan_hash: "plan-hash",
-      intent_reference: "intent-ref",
-      jwt_token: "jwt-test",
-      token: { issued_at: Date.now() / 1000, expires_at: Date.now() / 1000 + 3600 },
-      step_proofs: [],
-    },
-  ];
-}
-
-function v2Backend(planId, { bundle = () => [200, BUNDLE], enforce } = {}) {
+// The proxy's /v1/check files the approval for a held call that names none, as conmap does.
+function v2Backend(
+  planId,
+  { bundle = () => [200, BUNDLE], check = () => ({ allowed: true }) } = {}
+) {
+  let filed = 0;
   return startBackend({
-    "GET /policy/bundles/current": bundle,
-    "POST /iap/sdk/token": () => tokenReply(planId),
-    "POST /iap/sdk/enforce": (body) => [200, enforce(body)],
-    "POST /delegation/request": () => [201, { delegationId: "deleg-1", status: "pending" }],
+    "GET /v1/policy/bundle": bundle,
+    "POST /v1/tokens": () => csrgToken(planId),
+    "POST /v1/check": (body) => {
+      const verdict = check(body);
+      const files = verdict.enforcementAction === "hold" && !body.delegation_id;
+      return [
+        200,
+        files ? { ...verdict, approval: { delegationId: `deleg-${++filed}` } } : verdict,
+      ];
+    },
   });
 }
 
@@ -61,9 +57,10 @@ const routed = (backend, route) => backend.requests.filter((r) => r.route.starts
 
 test("the minted plan carries each step's tool input as arguments, the field the backend's v2 plan check reads", async (t) => {
   const backend = await v2Backend(randomUUID());
-  const { hook } = await startHookSession(t, backend);
+  const { hook, tokenReady } = await startHookSession(t, backend);
   await hook({ hook_event_name: "PreToolUse", tool_name: "Bash", tool_input: { command: "ls" } });
-  const [mint] = routed(backend, "POST /iap/sdk/token");
+  await tokenReady();
+  const [mint] = routed(backend, "POST /v1/tokens");
   assert.ok(mint, "no token mint");
   assert.deepEqual(mint.body.plan.steps[0].arguments, { command: "ls" });
 });
@@ -79,8 +76,8 @@ test("each call is decided from the org's v2 bundle with its real arguments, wit
   assert.equal(decisionOf(blocked), "deny", JSON.stringify(blocked));
   assert.match(reasonOf(blocked), /block:Bash#0/);
 
-  assert.equal(routed(backend, "POST /iap/sdk/enforce").length, 0);
-  const fetches = routed(backend, "GET /policy/bundles/current").map((r) => r.route);
+  assert.equal(routed(backend, "POST /v1/check").length, 0);
+  const fetches = routed(backend, "GET /v1/policy/bundle").map((r) => r.route);
   assert.deepEqual(
     fetches.map((route) => new URL(route.split(" ")[1], "http://x").searchParams.get("agent")),
     ["armorclaude", "claude-code"],
@@ -101,11 +98,11 @@ test("read-only tools and MCP tools get the v2 verdict too", async (t) => {
   assert.match(reasonOf(mcp), /block:create_issue#0/);
 });
 
-test("a v2 hold stops the call, files one delegation request without an amount, and the approved retry runs", async (t) => {
+test("a v2 hold stops the call, files one approval request without an amount, and the approved retry runs", async (t) => {
   const planId = randomUUID();
   let approved = false;
   const backend = await v2Backend(planId, {
-    enforce: () =>
+    check: () =>
       approved
         ? { allowed: true, enforcementAction: "allow", reason: "approved_delegation" }
         : {
@@ -115,8 +112,9 @@ test("a v2 hold stops the call, files one delegation request without an amount, 
             requiresApproval: true,
           },
   });
-  const { hook } = await startHookSession(t, backend);
+  const { hook, tokenReady } = await startHookSession(t, backend);
   await hook({ hook_event_name: "PreToolUse", tool_name: "Bash", tool_input: { command: "ls" } });
+  await tokenReady();
   const write = {
     hook_event_name: "PreToolUse",
     tool_name: "Write",
@@ -128,45 +126,34 @@ test("a v2 hold stops the call, files one delegation request without an amount, 
   assert.match(reasonOf(held), /ArmorIQ policy "args-and-holds" holds Write for approval/);
   assert.match(reasonOf(held), /hold:Write#0/);
   assert.match(reasonOf(held), /deleg-1/);
-  const [enforce] = routed(backend, "POST /iap/sdk/enforce");
-  assert.deepEqual(enforce.body.arguments, write.tool_input);
-  assert.equal(enforce.body.tool, "Write");
-  assert.equal(enforce.body.agent_id, "claude-code");
-  assert.equal(enforce.body.user_email, "dev@example.com");
-  assert.equal(enforce.body.intent_token.plan_id, planId);
-  const [request] = routed(backend, "POST /delegation/request");
-  assert.equal(request.body.tool, "Write");
-  assert.equal(request.body.planId, planId);
-  assert.deepEqual(request.body.arguments, write.tool_input);
-  assert.equal(Object.hasOwn(request.body, "amount"), false);
+  const [check] = routed(backend, "POST /v1/check");
+  assert.deepEqual(check.body.arguments, write.tool_input);
+  assert.equal(check.body.tool, "Write");
+  assert.equal(check.body.agent_id, "claude-code");
+  assert.equal(check.body.user_email, "dev@example.com");
+  assert.equal(check.body.token, `jwt-${planId}`);
+  assert.equal(Object.hasOwn(check.body, "amount"), false);
 
   assert.equal(decisionOf(await hook(write)), "deny");
-  assert.equal(routed(backend, "POST /delegation/request").length, 1);
-
   approved = true;
   assert.equal(decisionOf(await hook(write)), "allow");
+  assert.deepEqual(
+    routed(backend, "POST /v1/check").map((r) => r.body.delegation_id),
+    [undefined, "deleg-1", "deleg-1"]
+  );
 });
 
 test("a spent approval is forgotten, so the same held call later files a new request", async (t) => {
-  const planId = randomUUID();
   let approved = false;
-  let filed = 0;
-  const backend = await startBackend({
-    "GET /policy/bundles/current": () => [200, BUNDLE],
-    "POST /iap/sdk/token": () => tokenReply(planId),
-    "POST /iap/sdk/enforce": () => [
-      200,
+  const backend = await v2Backend(randomUUID(), {
+    check: () =>
       approved
         ? { allowed: true, enforcementAction: "allow", reason: "approved_delegation" }
         : { allowed: false, enforcementAction: "hold", reason: "hold:Write#0" },
-    ],
-    "POST /delegation/request": () => [
-      201,
-      { delegationId: `deleg-${++filed}`, status: "pending" },
-    ],
   });
-  const { hook } = await startHookSession(t, backend);
+  const { hook, tokenReady } = await startHookSession(t, backend);
   await hook({ hook_event_name: "PreToolUse", tool_name: "Bash", tool_input: { command: "ls" } });
+  await tokenReady();
   const write = {
     hook_event_name: "PreToolUse",
     tool_name: "Write",
@@ -180,13 +167,12 @@ test("a spent approval is forgotten, so the same held call later files a new req
   const again = await hook(write);
   assert.equal(decisionOf(again), "deny", JSON.stringify(again));
   assert.match(reasonOf(again), /Approval request deleg-2 is waiting/);
-  assert.equal(routed(backend, "POST /delegation/request").length, 2);
 });
 
 test("in Monitor a v2 hold runs the call and files no approval request, even with a plan on the session", async (t) => {
   const planId = randomUUID();
   const backend = await v2Backend(planId, {
-    enforce: () => ({ allowed: false, enforcementAction: "hold", reason: "hold:Write#0" }),
+    check: () => ({ allowed: false, enforcementAction: "hold", reason: "hold:Write#0" }),
   });
   const { hook, dataDir, sessionId } = await startHookSession(t, backend, { ARMORIQ_ORG_MODE: "" });
   await writeFile(path.join(dataDir, "org-mode.json"), JSON.stringify({ mode: "shadow" }));
@@ -201,10 +187,7 @@ test("in Monitor a v2 hold runs the call and files no approval request, even wit
     tool_input: { file_path: "/workspace/secrets/a.txt", content: "hi" },
   });
   assert.equal(held, null);
-  assert.deepEqual(
-    [...routed(backend, "POST /iap/sdk/enforce"), ...routed(backend, "POST /delegation/request")],
-    []
-  );
+  assert.deepEqual(routed(backend, "POST /v1/check"), []);
 });
 
 test("in enforce mode a call is denied when the v2 bundle cannot be fetched", async (t) => {
@@ -216,7 +199,7 @@ test("in enforce mode a call is denied when the v2 bundle cannot be fetched", as
     tool_input: { command: "ls" },
   });
   assert.equal(decisionOf(output), "deny", JSON.stringify(output));
-  assert.match(reasonOf(output), /policy-bundle-unavailable/);
+  assert.match(reasonOf(output), /backend_unreachable/);
 });
 
 const statement = (id, tool, effect, conditions = []) => ({
@@ -283,7 +266,7 @@ test("an org-wide policy binds as the floor, so the agent's own allow cannot loo
   assert.match(reasonOf(rm), /ArmorIQ policy "args-and-holds" blocked Bash/);
   assert.equal(decisionOf(await bash(hook, "ls")), "allow");
 
-  const agents = routed(backend, "GET /policy/bundles/current").map((r) => r.route);
+  const agents = routed(backend, "GET /v1/policy/bundle").map((r) => r.route);
   assert.ok(
     agents.every((route) => route.includes("agent=armorclaude")),
     agents.join(", ")
@@ -331,7 +314,7 @@ test("in Monitor a workspace-floor block runs the call and its row records the w
   );
   assert.equal(backend.auditRows[0].input.armoriq_policy.source, "v2");
   assert.equal(backend.auditRows[0].input.armoriq_policy.policy_name, "no-curl-anywhere");
-  assert.equal(routed(backend, "POST /delegation/request").length, 0);
+  assert.equal(routed(backend, "POST /v1/check").length, 0);
 });
 
 test("a shadow policy is evaluated and logged but never enforced", async (t) => {
@@ -416,7 +399,7 @@ test("on a backend without slug resolution, an unreadable legacy bundle still bl
   const { hook } = await startHookSession(t, backend);
   const output = await bash(hook, "ls");
   assert.equal(decisionOf(output), "deny", JSON.stringify(output));
-  assert.match(reasonOf(output), /policy-bundle-unavailable/);
+  assert.match(reasonOf(output), /backend_unreachable/);
 });
 
 test("on a backend without slug resolution, an inactive legacy agent still blocks", async (t) => {
@@ -447,18 +430,18 @@ const holdOnce = () => ({
 
 test("a hold read from the product-slug bundle is enforced as the agent the intent token was minted for", async (t) => {
   const bundle = slugBundle([entry("agent-1", "args-and-holds", POLICY_DOCUMENT, "agent")]);
-  const backend = await v2Backend(randomUUID(), { bundle: () => [200, bundle], enforce: holdOnce });
-  const { hook } = await startHookSession(t, backend);
+  const backend = await v2Backend(randomUUID(), { bundle: () => [200, bundle], check: holdOnce });
+  const { hook, tokenReady } = await startHookSession(t, backend);
   await bash(hook, "ls");
+  await tokenReady();
 
   const held = await hook(heldWrite);
   assert.equal(decisionOf(held), "deny", JSON.stringify(held));
   assert.match(reasonOf(held), /Approval request deleg-1 is waiting for another member/);
-  const [mint] = routed(backend, "POST /iap/sdk/token");
-  const [enforce] = routed(backend, "POST /iap/sdk/enforce");
+  const [mint] = routed(backend, "POST /v1/tokens");
+  const [check] = routed(backend, "POST /v1/check");
   assert.equal(mint.body.agent_id, "claude-code");
-  assert.equal(enforce.body.agent_id, mint.body.agent_id);
-  assert.equal(routed(backend, "POST /delegation/request").length, 1);
+  assert.equal(check.body.agent_id, mint.body.agent_id);
 });
 
 const capturePrompt = async (t, bundle) => {
@@ -534,14 +517,15 @@ test("the hook files a review hold from a bundle without an active policy", asyn
   ];
   const backend = await v2Backend(randomUUID(), {
     bundle: () => [200, bundle],
-    enforce: () => ({
+    check: () => ({
       allowed: false,
       enforcementAction: "hold",
       reason: "hold:mcp_server.review_required",
     }),
   });
-  const { hook } = await startHookSession(t, backend);
+  const { hook, tokenReady } = await startHookSession(t, backend);
   await bash(hook, "ls");
+  await tokenReady();
 
   const held = await hook({
     hook_event_name: "PreToolUse",
@@ -550,9 +534,9 @@ test("the hook files a review hold from a bundle without an active policy", asyn
   });
   assert.equal(decisionOf(held), "deny");
   assert.match(reasonOf(held), /mcp_server\.review_required.*deleg-1/);
-  const [request] = routed(backend, "POST /delegation/request");
-  assert.equal(request.body.tool, "lookup_claim");
-  assert.equal(request.body.domain, "claims");
+  const [check] = routed(backend, "POST /v1/check");
+  assert.equal(check.body.tool, "lookup_claim");
+  assert.equal(check.body.mcp, "claims");
 });
 
 test("the PreToolUse hook applies a workspace folder rule to direct and shell reads", async (t) => {
@@ -595,4 +579,37 @@ test("the PreToolUse hook applies a workspace folder rule to direct and shell re
     decisionOf(await pre("Bash", { command: "cat fixtures/public/sample.txt" })),
     "allow"
   );
+});
+
+// regression: armoriq-sdk-customer-ts#877
+test("a held call in a session whose plan is too large to sign is blocked with why, and the plan is not minted again", async (t) => {
+  const backend = await startBackend({
+    "GET /v1/policy/bundle": () => [200, BUNDLE],
+    "POST /v1/tokens": () => [413, { message: "plan too large" }],
+  });
+  const { hook, dataDir, sessionId } = await startHookSession(t, backend);
+  const keeper = () => {
+    try {
+      return JSON.parse(readFileSync(path.join(dataDir, "runtime.json"), "utf8")).sessions[
+        sessionId
+      ]?.keeper;
+    } catch {
+      return undefined;
+    }
+  };
+  const bash = { hook_event_name: "PreToolUse", tool_name: "Bash", tool_input: { command: "ls" } };
+  await hook(bash);
+  await waitFor(() => keeper()?.state?.kind === "too_large", 15_000, "the too-large mark");
+
+  const held = await hook({
+    hook_event_name: "PreToolUse",
+    tool_name: "Write",
+    tool_input: { file_path: "/workspace/secrets/a.txt", content: "hi" },
+  });
+  await hook(bash);
+  await new Promise((resolve) => setTimeout(resolve, 1_500));
+
+  assert.equal(decisionOf(held), "deny", JSON.stringify(held));
+  assert.match(reasonOf(held), /too large\. Register a new plan with register_intent_plan/);
+  assert.equal(routed(backend, "POST /v1/tokens").length, 1);
 });

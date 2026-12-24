@@ -44,12 +44,11 @@ export function backend() {
         res.writeHead(status, { "content-type": "application/json" });
         res.end(JSON.stringify(data));
       };
-      if (req.url === "/iap/validate-key") return reply(200, { userId: USER });
-      if (req.url.startsWith("/api-keys/device-history-sync"))
+      if (req.url === "/v1/account/key") return reply(200, { userId: USER });
+      if (req.url.startsWith("/v1/account/device-history"))
         return reply(200, { requestId: b.requestId, requestedAt: b.requestId && isoAgo(0) });
-      if (req.url === "/dashboard/token-usage/stream")
-        return reply(200, { generation: b.generation });
-      if (req.url.startsWith("/dashboard/token-usage/runs/")) {
+      if (req.url === "/v1/usage/stream") return reply(200, { generation: b.generation });
+      if (req.url.startsWith("/v1/usage/runs/")) {
         const runId = req.url.split("/").at(-1);
         b.reports.push({ runId, ...body });
         if (stale(body)) return reply(409, { message: "History request is no longer current" });
@@ -61,7 +60,7 @@ export function backend() {
         if (historyCompleted) b.requestId = null;
         return reply(200, { applied: true, historyCompleted, run: { runId } });
       }
-      if (req.url === "/dashboard/token-usage/batch") {
+      if (req.url === "/v1/usage/batch") {
         if (body.generation !== b.generation)
           return reply(409, { message: "Usage stream generation changed" });
         if (body.runId && !b.runs.has(body.runId))
@@ -91,7 +90,7 @@ export function backend() {
           ...(keys.length ? { calls: { stored: keys.length - duplicates, duplicates } } : {}),
         });
       }
-      if (req.url === "/dashboard/token-usage/latency") {
+      if (req.url === "/v1/usage/latency") {
         latency.push(body);
         return reply(201, { ok: true });
       }
@@ -176,6 +175,7 @@ export function env(h, url, daemon) {
     ARMORCLAUDE_POLICY_FILE: path.join(dataDir, "policy.json"),
     ARMORIQ_ENV: "local",
     ARMORIQ_BACKEND_URL: url,
+    ARMORIQ_PROXY_URL: url,
     ARMORIQ_CSRG_URL: url,
     ARMORIQ_DEVICE_ID_PATH: path.join(h, "device-id"),
   };

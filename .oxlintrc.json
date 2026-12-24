@@ -94,5 +94,90 @@
     "require-yield": "error",
     "use-isnan": "error",
     "valid-typeof": "error"
-  }
+  },
+  "overrides": [
+    {
+      "files": ["scripts/**/*.mjs"],
+      "rules": {
+        "no-restricted-globals": [
+          "error",
+          {
+            "name": "fetch",
+            "message": "ArmorIQ calls go through @armoriq/sdk (edgeFor in scripts/lib/edge.mjs)."
+          },
+          {
+            "name": "WebSocket",
+            "message": "ArmorIQ calls go through @armoriq/sdk."
+          },
+          {
+            "name": "EventSource",
+            "message": "ArmorIQ calls go through @armoriq/sdk."
+          },
+          {
+            "name": "XMLHttpRequest",
+            "message": "ArmorIQ calls go through @armoriq/sdk."
+          }
+        ],
+        "no-restricted-properties": [
+          "error",
+          {
+            "object": "globalThis",
+            "property": "fetch",
+            "message": "ArmorIQ calls go through @armoriq/sdk."
+          }
+        ],
+        "no-restricted-imports": [
+          "error",
+          {
+            "paths": [
+              {
+                "name": "http",
+                "message": "ArmorIQ calls go through @armoriq/sdk."
+              },
+              {
+                "name": "https",
+                "message": "ArmorIQ calls go through @armoriq/sdk."
+              },
+              {
+                "name": "node:http",
+                "message": "ArmorIQ calls go through @armoriq/sdk."
+              },
+              {
+                "name": "node:https",
+                "message": "ArmorIQ calls go through @armoriq/sdk."
+              },
+              {
+                "name": "node:http2",
+                "message": "ArmorIQ calls go through @armoriq/sdk."
+              },
+              {
+                "name": "node:tls",
+                "message": "ArmorIQ calls go through @armoriq/sdk."
+              },
+              {
+                "name": "axios",
+                "message": "ArmorIQ calls go through @armoriq/sdk."
+              },
+              {
+                "name": "undici",
+                "message": "ArmorIQ calls go through @armoriq/sdk."
+              }
+            ],
+            "patterns": [
+              {
+                "group": ["@armoriq/sdk/dist/*"],
+                "message": "Import @armoriq/sdk or @armoriq/sdk/plugin, not its dist files."
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "files": ["scripts/lib/opa-client.mjs"],
+      "rules": {
+        "no-restricted-globals": "off"
+      }
+    }
+  ]
 }

@@ -22,7 +22,8 @@ async function startBackend(t, { refuse = new Set(), delayMs = 0 } = {}) {
     const chunks = [];
     req.on("data", (c) => chunks.push(c));
     req.on("end", async () => {
-      if (req.url !== "/iap/audit/batch") return res.writeHead(404).end("{}");
+      if (req.url !== "/v1/audit" || !req.headers["x-armoriq-transport"])
+        return res.writeHead(404).end("{}");
       const key = req.headers["x-api-key"].split(",")[0].trim();
       if (refuse.has(key)) return res.writeHead(401).end("{}");
       await new Promise((resolve) => setTimeout(resolve, delayMs));
@@ -75,6 +76,7 @@ function plugin(t) {
         ARMORIQ_ENV: "local",
         ARMORIQ_BACKEND_URL: backend.url,
         ARMORIQ_CSRG_URL: backend.url,
+        ARMORIQ_PROXY_URL: backend.url,
       };
       const child = spawn(process.execPath, [hookRouter], {
         env,
@@ -199,4 +201,23 @@ test("Stop and SessionEnd return before a slow upload lands, and the row still s
 
   await waitFor(() => slow.shipped.length === 1, 15_000, "the row after the slow upload");
   assert.deepEqual(owners(slow), [[A.userId, A.apiKey]]);
+});
+
+test("every audit row ships with its own client_row_id, so conmap can drop a repeat", async (t) => {
+  const backend = await startBackend(t);
+  const { login, bash, stop } = plugin(t);
+
+  login(backend, A);
+  await bash(backend, "session-a");
+  await bash(backend, "session-a");
+  await stop(backend, "session-a");
+
+  await waitFor(() => backend.shipped.length === 2, 15_000, "two shipped rows");
+  const ids = backend.shipped.map(([, row]) => row.client_row_id);
+  for (const id of ids)
+    assert.match(
+      String(id),
+      /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/
+    );
+  assert.notEqual(ids[0], ids[1]);
 });

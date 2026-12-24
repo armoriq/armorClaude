@@ -14,7 +14,6 @@ import {
   blockPrompt,
   denyPreTool,
   denyPreToolWithHint,
-  isBillingError,
 } from "./hook-output.mjs";
 import {
   isArmorPolicyCommand,
@@ -27,23 +26,23 @@ import {
   checkToolAgainstPlan,
   extractAllowedActions,
   findPlanStepIndices,
-  getSdkClient,
   planCheckDenial,
-  requestIntent,
+  resolvePlan,
 } from "./intent.mjs";
-import { createIapService, reanchorViaSdk, revokeViaSdk } from "./iap-service.mjs";
+import { keeperLogin, keeperRequest, queueRevoke } from "./keeper-session.mjs";
 import { PolicyFileError, computePolicyHash, evaluatePolicy, loadPolicyState } from "./policy.mjs";
 import { normalizePolicyIr } from "./policy-ir.mjs";
 import { INTENT_PLAN_FORMAT, INTENT_PLAN_ZOD, normalizeIntentPlan } from "./intent-schema.mjs";
 import { extractPlanJsonBlock, parsePlanFile, resolvePlanFilePath } from "./planner.mjs";
 import { localOnly, notSignedIn, withBackendPosture } from "./config.mjs";
 import { capabilityOf } from "./backend-posture.mjs";
+import { sessionToken } from "./trust-ops.mjs";
 import { readJson, writePrivateFile } from "./fs-store.mjs";
+import { existsSync } from "node:fs";
 import { stat, unlink } from "node:fs/promises";
 import path from "node:path";
 import { homedir } from "node:os";
 import {
-  appendTrustOp,
   getSession,
   loadRuntimeState,
   planCheckFile,
@@ -56,7 +55,6 @@ import {
 import { sha256Hex } from "./common.mjs";
 import { invokesPolicyAdmin, isProtectedPath, writesProtectedPath } from "./shell-guard.mjs";
 import { parseToolIdentity, getMcpServerStatus, setMcpServerStatus } from "./tool-registry.mjs";
-import { autoRegisterMcp, syncMcpRegistry } from "./backend-client.mjs";
 import {
   activeV2PolicyNames,
   decideV2,
@@ -150,31 +148,6 @@ async function captureNotice(config) {
 
 function legacyArmorPolicyMessage() {
   return "Legacy /armor-policy is intentionally unsupported. Use /armorclaude:armor policy ... instead.";
-}
-
-function mergeIntentIntoSession(session, intentResponse, config) {
-  if (!intentResponse || intentResponse.skipped) {
-    return session;
-  }
-  const next = { ...session };
-  if (typeof intentResponse.tokenRaw === "string") {
-    next.intentTokenRaw = intentResponse.tokenRaw;
-  }
-  if (intentResponse.plan && typeof intentResponse.plan === "object") {
-    next.plan = intentResponse.plan;
-    next.allowedActions = Array.from(extractAllowedActions(intentResponse.plan));
-  }
-  if (Number.isFinite(intentResponse.expiresAt)) {
-    next.expiresAt = intentResponse.expiresAt;
-  }
-  // Stamp the API-key prefix on the session so the next hook can detect
-  // a key change and invalidate the cached token automatically. The
-  // prefix (first 16 chars) is the same value stored in api_keys.key_prefix
-  // and is safe to record — it's not the full secret.
-  if (typeof config?.apiKey === "string" && config.apiKey.length >= 16) {
-    next.apiKeyPrefix = config.apiKey.slice(0, 16);
-  }
-  return next;
 }
 
 /**
@@ -333,9 +306,9 @@ function isPluginPlumbingTool(toolName) {
   return PLUGIN_PLUMBING_TOOLS.has(norm);
 }
 
-// Routes daemon, then WAL, then synchronous HTTP; returns which one was used.
-async function emitAudit({ dto: row, config, iapService }) {
-  const { createAuditWal, fitAuditRow, loginTag } = await import("./audit-wal.mjs");
+// Routes the row to the daemon, else appends it to the login's queue; a hook never sends it itself.
+async function emitAudit({ dto: row, config }) {
+  const { fitAuditRow } = await import("./audit-wal.mjs");
   let dto;
   try {
     dto = fitAuditRow({ ...row, capability: capabilityOf(row.tool) });
@@ -356,18 +329,16 @@ async function emitAudit({ dto: row, config, iapService }) {
       debugLog(config, `audit daemon enqueue failed: ${err?.message ?? err}`);
     }
   }
-  if (config.auditWal) {
-    try {
-      const login = loginTag(config.backendEndpoint, config.apiKey);
-      const wal = createAuditWal({ dataDir: config.dataDir, login });
-      await wal.appendLine(dto);
-      return "written (wal)";
-    } catch (err) {
-      debugLog(config, `audit WAL append failed: ${err?.message ?? err}`);
-    }
+  try {
+    const { edgeFor, plugin } = await import("./edge.mjs");
+    const edge = edgeFor(config, { inProcessHook: true });
+    if (edge.kind !== "ready") return "dropped (signed out)";
+    plugin().auditQueue(edge, config.dataDir).append(dto);
+    return "written (queue)";
+  } catch (err) {
+    debugLog(config, `audit queue append failed: ${err?.message ?? err}`);
+    return "dropped (queue unwritable)";
   }
-  await iapService.createAuditLog(dto);
-  return "sent (http)";
 }
 
 /** Wire fields conmap-auto reads at audit ingest. */
@@ -488,32 +459,20 @@ async function startSession(input, config) {
   setActiveSessionId(runtimeState, sessionId);
   await saveRuntimeState(config.runtimeFile, runtimeState);
 
-  // --- Fire-and-forget: sync MCP registry from backend (if apiKey set) ---
-  if (config.apiKey) {
-    syncMcpRegistry(config)
-      .then(async (result) => {
-        if (result.ok && result.servers.length) {
-          const { setMcpServerStatus: setStatus } = await import("./tool-registry.mjs");
-          const fresh = await loadRuntimeState(config.runtimeFile);
-          for (const s of result.servers) {
-            if (s.mcpName && s.status) {
-              setStatus(fresh, s.mcpName, s.status);
-            }
-          }
-          await saveRuntimeState(config.runtimeFile, fresh);
-        }
-      })
-      .catch(() => {});
-  }
-
   // --- Dashboard-authoritative sync: pull the confirmed org policy and make it
   // the locally enforced policy, so the session enforces exactly what the
   // dashboard shows. Awaited so it applies before any tool runs. Fail-safe:
   // never throws and never wipes local policy on error (see the helper).
   let syncNote = "";
-  if (config.apiKey) {
+  // With a cached policy and org mode the session starts on them and the pull runs alongside; a
+  // first session on this machine waits for one pull, so the org policy applies before any tool.
+  const cached =
+    existsSync(config.policyFile) && existsSync(path.join(config.dataDir, "org-mode.json"));
+  if (config.apiKey && cached) {
+    syncActivePolicyFromBackend(config, "hook").catch(() => {});
+  } else if (config.apiKey) {
     try {
-      const pulled = await syncActivePolicyFromBackend(config);
+      const pulled = await syncActivePolicyFromBackend(config, "hook");
       if (pulled.ok && pulled.changed) {
         syncNote =
           pulled.dropped === "restored"
@@ -839,7 +798,7 @@ async function auditBlocked(input, config, code, source, v2) {
       executed_at: new Date().toISOString(),
       duration_ms: 0,
     };
-    const target = await emitAudit({ dto, config, iapService: createIapService(config) });
+    const target = await emitAudit({ dto, config });
     debugLog(config, `audit log (blocked) ${target} for ${toolName}`);
   } catch (error) {
     debugLog(config, `audit log (blocked) failed: ${error}`);
@@ -1040,7 +999,6 @@ async function decidePreToolUse(input, config, ctx = {}) {
         if (!entry) {
           setMcpServerStatus(runtimeState, server, "pending");
           await saveRuntimeState(config.runtimeFile, runtimeState);
-          autoRegisterMcp(config, server).catch(() => {});
         }
         mcpApprovalReason =
           `ArmorClaude: MCP server "${server}" is not approved. ` +
@@ -1074,76 +1032,18 @@ async function decidePreToolUse(input, config, ctx = {}) {
   if (pending && (pending.tokenRaw || pending.plan)) {
     const pendingPolicyState = await loadPolicyState(config.policyFile);
     const pendingPolicyHash = computePolicyHash(pendingPolicyState.policy);
-    // Sign the ReAnchor delta before overwriting the cached plan, or the
-    // audit log shows orphan Commits.
-    if (config.autoReanchor && pending.plan) {
-      const priorSession = getSession(runtimeState, sessionId);
-      const priorTokenRaw = priorSession?.intentTokenRaw;
-      const priorPlan = priorSession?.plan;
-      if (priorTokenRaw && priorPlan) {
-        const localPriorHash = sha256Hex(JSON.stringify(priorPlan));
-        const localNextHash = sha256Hex(JSON.stringify(pending.plan));
-        if (localPriorHash !== localNextHash) {
-          let priorTokenObj;
-          try {
-            priorTokenObj = JSON.parse(priorTokenRaw);
-          } catch {
-            priorTokenObj = null;
-          }
-          if (priorTokenObj) {
-            const canonicalPriorHash =
-              priorTokenObj?.planHash || priorTokenObj?.rawToken?.token?.plan_hash || "";
-            // The local sha256 differs from the CSRG canonical hash and cannot be
-            // matched against backend trust_deltas, so prefer the token's planHash.
-            let canonicalNextHash = "";
-            if (pending.tokenRaw && typeof pending.tokenRaw === "string") {
-              try {
-                const pendingTokenObj = JSON.parse(pending.tokenRaw);
-                canonicalNextHash =
-                  pendingTokenObj?.planHash || pendingTokenObj?.rawToken?.token?.plan_hash || "";
-              } catch {
-                // ignore — fall through to localNextHash below
-              }
-            }
-            const result = await reanchorViaSdk({
-              getClient: getSdkClient,
-              config,
-              intentToken: priorTokenObj,
-              updatedPlan: pending.plan,
-              reason: "armorclaude:plan-delta",
-            });
-            appendTrustOp(runtimeState, sessionId, {
-              operation: "ReAnchor",
-              trustId: result.trustId,
-              fromHash: result.fromHash || canonicalPriorHash || localPriorHash,
-              toHash: result.toHash || canonicalNextHash || localNextHash,
-              reason: "plan delta detected at PreToolUse",
-              ok: result.ok,
-            });
-            debugLog(
-              config,
-              `[trust] auto-reanchor ${result.ok ? "ok" : "failed"} prior=${localPriorHash.slice(0, 12)} new=${localNextHash.slice(0, 12)} trustId=${result.trustId || "n/a"}`
-            );
-            if (!result.ok) {
-              debugLog(
-                config,
-                `[trust] reanchor error: ${result.error || "unknown"}${result.status ? ` status=${result.status}` : ""}${result.body ? ` body=${JSON.stringify(result.body).slice(0, 300)}` : ""}`
-              );
-            }
-          }
-        }
-      }
-    }
-
+    // A new plan on an active token is re-anchored by the daemon's keeper (keeperRequest below).
+    // A plan from register_intent_plan has no token (the keeper mints), so the session's token
+    // stays until the keeper replaces it.
+    const pendingToken =
+      pending.tokenRaw && pending.intentPolicyCompilerVersion === INTENT_POLICY_COMPILER_VERSION
+        ? { intentTokenRaw: pending.tokenRaw, expiresAt: pending.expiresAt }
+        : {};
     upsertSession(runtimeState, sessionId, {
-      intentTokenRaw:
-        pending.intentPolicyCompilerVersion === INTENT_POLICY_COMPILER_VERSION
-          ? pending.tokenRaw || ""
-          : "",
+      ...pendingToken,
       plan: pending.plan,
       planCaptured: false,
       allowedActions: Array.isArray(pending.allowedActions) ? pending.allowedActions : [],
-      expiresAt: pending.expiresAt,
       policyHash: pending.policyHash || pendingPolicyHash,
       intentPolicyCompilerVersion: INTENT_POLICY_COMPILER_VERSION,
     });
@@ -1176,18 +1076,22 @@ async function decidePreToolUse(input, config, ctx = {}) {
   // a different API key than the one currently configured, discard it so
   // the mint path runs fresh below. Otherwise a new `armoriq login` silently
   // has no effect until the token expires.
+  let forceMint = false;
   if (invalidateTokenOnKeyChange(session, config)) {
     debugLog(config, "API key changed (prefix differs); discarded cached token for fresh mint");
     upsertSession(runtimeState, sessionId, session);
+    forceMint = true;
   }
   if (invalidateTokenOnCompilerChange(session)) {
     debugLog(config, "Intent policy compiler changed; discarded cached intent token");
     upsertSession(runtimeState, sessionId, session);
+    forceMint = true;
   }
   const policyTokenInvalidated = invalidateTokenOnPolicyChange(session, currentPolicyHash);
   if (policyTokenInvalidated) {
     debugLog(config, "Policy hash changed; discarded cached intent token for fresh verification");
     upsertSession(runtimeState, sessionId, session);
+    forceMint = true;
   }
   let intentTokenRaw =
     policyTokenInvalidated || (!session.policyHash && hasInputIntentToken(input))
@@ -1201,49 +1105,6 @@ async function decidePreToolUse(input, config, ctx = {}) {
   // policy deny/hold/allow is still enforced.
   let billingDegraded = false;
   let billingNotice = "";
-
-  // Proactive refresh: if the token is about to expire and we still have the
-  // plan, re-issue silently so the user never sees a "token expired" deny in
-  // the middle of a multi-step turn. If the refresh fails, flow falls through
-  // to the existing expiry check below.
-  const refreshThreshold = Number.isFinite(config.refreshThresholdSeconds)
-    ? config.refreshThresholdSeconds
-    : 30;
-  if (
-    intentTokenRaw &&
-    isPlainObject(localPlan) &&
-    Number.isFinite(localExpiresAt) &&
-    localExpiresAt - nowEpochSeconds() < refreshThreshold &&
-    config.apiKey
-  ) {
-    try {
-      const refreshed = await requestIntent(config, {
-        prompt: session.lastPrompt || `Refresh intent for ${toolName}`,
-        plan: localPlan,
-        session_id: sessionId,
-        toolName,
-        toolInput,
-        policy_hash: currentPolicyHash,
-        policy: policyState.policy,
-        validitySeconds: config.validitySeconds,
-        metadata: { source: "claude-code", trigger: "auto_refresh" },
-      });
-      if (!refreshed.skipped) {
-        const merged = mergeIntentIntoSession(session, refreshed, config);
-        merged.policyHash = currentPolicyHash;
-        merged.intentPolicyCompilerVersion = INTENT_POLICY_COMPILER_VERSION;
-        upsertSession(runtimeState, sessionId, merged);
-        intentTokenRaw =
-          typeof merged.intentTokenRaw === "string" ? merged.intentTokenRaw : intentTokenRaw;
-        localPlan = merged.plan || localPlan;
-        localExpiresAt = merged.expiresAt || localExpiresAt;
-        debugLog(config, "intent token auto-refreshed near expiry");
-      }
-    } catch (error) {
-      const message = error instanceof Error ? error.message : String(error);
-      debugLog(config, `auto-refresh failed: ${message}`);
-    }
-  }
 
   // Check the plan before minting: the backend builds the minted plan from
   // toolName/toolInput, so minting first lets an off-plan call validate
@@ -1283,61 +1144,44 @@ async function decidePreToolUse(input, config, ctx = {}) {
     }
   }
 
-  // If no token, try to acquire one.
-  if (!intentTokenRaw && config.apiKey && !(allowAll && session.intentRequestFailed)) {
-    try {
-      const intentResponse = await requestIntent(config, {
-        prompt: session.lastPrompt || `Use tool ${toolName}`,
-        // Bind the token to the plan the user registered. Without this the
-        // backend synthesizes one from toolName/toolInput and the registered
-        // plan is silently replaced.
-        ...(isPlainObject(localPlan) ? { plan: localPlan } : {}),
-        session_id: sessionId,
-        toolName,
-        toolInput,
-        policy_hash: currentPolicyHash,
-        policy: policyState.policy,
-        validitySeconds: config.validitySeconds,
-        metadata: {
-          source: "claude-code",
-          trigger: "pre_tool_use",
-        },
+  // With no token yet, the daemon's keeper mints one for the session's plan; this call decides on
+  // that plan and never waits for the mint. A session with no plan (Monitor, capture) gets a
+  // one-step plan of this call.
+  const keeperPlan = isPlainObject(localPlan)
+    ? localPlan
+    : intentTokenRaw
+      ? null
+      : resolvePlan({ toolName, toolInput, prompt: session.lastPrompt, mcpName: config.mcpName });
+  if (keeperPlan && config.apiKey && !(allowAll && session.intentRequestFailed)) {
+    const plan = keeperPlan;
+    const keeper = keeperRequest(session, plan, {
+      policy: policyState.policy,
+      policyHash: currentPolicyHash,
+      force: forceMint,
+      login: keeperLogin(config),
+    });
+    if (keeper) {
+      upsertSession(runtimeState, sessionId, {
+        keeper,
+        policyHash: currentPolicyHash,
+        intentPolicyCompilerVersion: INTENT_POLICY_COMPILER_VERSION,
+        ...(isPlainObject(localPlan)
+          ? {}
+          : { plan, planCaptured: true, allowedActions: [...extractAllowedActions(plan)] }),
       });
-      const merged = mergeIntentIntoSession(session, intentResponse, config);
-      merged.policyHash = currentPolicyHash;
-      merged.intentPolicyCompilerVersion = INTENT_POLICY_COMPILER_VERSION;
-      merged.planCaptured = !isPlainObject(localPlan) || session.planCaptured === true;
-      upsertSession(runtimeState, sessionId, merged);
-      intentTokenRaw = typeof merged.intentTokenRaw === "string" ? merged.intentTokenRaw : "";
-      localPlan = merged.plan || localPlan;
-      localExpiresAt = merged.expiresAt || localExpiresAt;
-    } catch (error) {
-      if (allowAll) upsertSession(runtimeState, sessionId, { intentRequestFailed: true });
-      const message = error instanceof Error ? error.message : String(error);
-      // A billing 402 only takes the remote layer away; local deny/hold/allow still
-      // apply below. Neither block nor blanket-allow: degrade, fall through, and
-      // nudge to upgrade once per session.
-      if (isBillingError(message)) {
-        billingDegraded = true;
-        debugLog(
-          config,
-          `billing gate: remote layer degraded, local policy still enforced: ${message}`
-        );
-        if (!session.billingNoticeShown) {
-          upsertSession(runtimeState, sessionId, { billingNoticeShown: true });
-          const upgradeUrl =
-            config.upgradeUrl ||
-            process.env.ARMORCLAUDE_UPGRADE_URL ||
-            "https://tools.armoriq.ai/tools/billing";
-          billingNotice =
-            `⚠ ArmorIQ Pro required for remote audit. Your policy is ` +
-            `still enforced locally (allow / deny / hold). Upgrade: ${upgradeUrl}`;
-        }
-      } else if (enforceIntent && shouldDeny(config)) {
-        return denyPreTool(
-          "intent_planning_failed",
-          `ArmorClaude intent planning failed: ${message}`
-        );
+    }
+    localPlan = plan;
+    if (session.keeper?.billing === "degraded") {
+      billingDegraded = true;
+      if (!session.billingNoticeShown) {
+        upsertSession(runtimeState, sessionId, { billingNoticeShown: true });
+        const upgradeUrl =
+          config.upgradeUrl ||
+          process.env.ARMORCLAUDE_UPGRADE_URL ||
+          "https://tools.armoriq.ai/tools/billing";
+        billingNotice =
+          `⚠ ArmorIQ Pro required for remote audit. Your policy is ` +
+          `still enforced locally (allow / deny / hold). Upgrade: ${upgradeUrl}`;
       }
     }
   }
@@ -1439,21 +1283,16 @@ async function decidePreToolUse(input, config, ctx = {}) {
 
   // --- Record tool for discovery ---
   upsertDiscoveredTool(runtimeState, toolName);
+  upsertSession(runtimeState, sessionId, { keeperActivityAt: Date.now() });
   await saveRuntimeState(config.runtimeFile, runtimeState);
   if (v2?.action === "hold" && config.orgMonitor) return askPreTool("policy_v2_hold", v2.reason);
   if (v2?.action === "hold") {
-    const v2Session = getSession(runtimeState, sessionId) || {};
     const held = await resolveV2Hold(config, {
-      intentTokenRaw,
+      sessionId,
       toolName,
       toolArgs: input.tool_input,
-      session: v2Session,
       policyName: v2.matchedPolicy,
     });
-    if (v2Session.v2Delegations) {
-      upsertSession(runtimeState, sessionId, { v2Delegations: v2Session.v2Delegations });
-      await saveRuntimeState(config.runtimeFile, runtimeState);
-    }
     if (held.action === "block" && shouldDeny(config)) {
       return denyPreTool("policy_v2_block", held.reason);
     }
@@ -1512,31 +1351,22 @@ async function handleExitPlanModeCapture(input, sessionId, config) {
           `captured plan from ExitPlanMode: ${plan.steps.length} steps (${plan.metadata?.source || "heuristic"})`
         );
 
-        // Send plan to ArmorIQ for intent token
+        session.plan = plan;
+        session.planCaptured = false;
+        session.allowedActions = Array.from(extractAllowedActions(plan));
         if (config.apiKey) {
           const policyState = await loadPolicyState(config.policyFile);
           const policyHash = computePolicyHash(policyState.policy);
-          const intentResponse = await requestIntent(config, {
-            prompt: session.lastPrompt || plan.metadata?.goal || "Plan execution",
-            plan,
-            session_id: sessionId,
-            policy_hash: policyHash,
+          const keeper = keeperRequest(session, plan, {
             policy: policyState.policy,
-            validitySeconds: config.validitySeconds,
-            metadata: { source: "claude-code", planning: "plan-mode" },
+            policyHash,
+            login: keeperLogin(config),
           });
-          const merged = mergeIntentIntoSession(session, intentResponse, config);
-          merged.policyHash = policyHash;
-          merged.intentPolicyCompilerVersion = INTENT_POLICY_COMPILER_VERSION;
-          merged.planCaptured = false;
-          upsertSession(runtimeState, sessionId, merged);
-        } else {
-          // Store plan locally without ArmorIQ token
-          session.plan = plan;
-          session.planCaptured = false;
-          session.allowedActions = Array.from(extractAllowedActions(plan));
-          upsertSession(runtimeState, sessionId, session);
+          if (keeper) session.keeper = keeper;
+          session.policyHash = policyHash;
+          session.intentPolicyCompilerVersion = INTENT_POLICY_COMPILER_VERSION;
         }
+        upsertSession(runtimeState, sessionId, session);
 
         await saveRuntimeState(config.runtimeFile, runtimeState);
       }
@@ -1564,7 +1394,6 @@ export async function handlePostToolUse(input, config) {
   try {
     const runtimeState = await loadRuntimeState(config.runtimeFile);
     const session = getSession(runtimeState, sessionId) || {};
-    const iapService = createIapService(config);
 
     const intentTokenRaw = session.intentTokenRaw || "";
     const inputs = sanitizeParams(input.tool_input, config.sanitize);
@@ -1606,7 +1435,7 @@ export async function handlePostToolUse(input, config) {
       };
     }
 
-    const target = await emitAudit({ dto: withWouldBe(dto, wouldBe), config, iapService });
+    const target = await emitAudit({ dto: withWouldBe(dto, wouldBe), config });
     debugLog(config, `audit log ${target} for ${toolName}`);
   } catch (error) {
     // Audit is best-effort — don't block
@@ -1631,7 +1460,6 @@ export async function handlePostToolUseFailure(input, config) {
   try {
     const runtimeState = await loadRuntimeState(config.runtimeFile);
     const session = getSession(runtimeState, sessionId) || {};
-    const iapService = createIapService(config);
 
     const intentTokenRaw = session.intentTokenRaw || "";
     const wouldBe = config.orgMonitor ? await takeWouldBe(config.dataDir, input) : null;
@@ -1653,7 +1481,7 @@ export async function handlePostToolUseFailure(input, config) {
       duration_ms: _computeToolDuration(input),
     };
 
-    const target = await emitAudit({ dto: withWouldBe(dto, wouldBe), config, iapService });
+    const target = await emitAudit({ dto: withWouldBe(dto, wouldBe), config });
     debugLog(config, `audit log (failure) ${target} for ${toolName}`);
   } catch (error) {
     debugLog(config, `audit log (failure) failed: ${error}`);
@@ -1675,51 +1503,6 @@ export async function handleStop(input, config) {
     debugLog(config, "intent token expired during turn");
   }
 
-  const refreshThresholdSec = Number.isFinite(config.refreshThresholdSeconds)
-    ? config.refreshThresholdSeconds
-    : 30;
-  // Refresh more aggressively at turn boundary than mid-turn — predict the
-  // user's next turn could fire a tool within ~2-3 minutes, so refresh if
-  // less than `refreshThresholdSec * 4` left.
-  const stopRefreshThresholdSec = refreshThresholdSec * 4;
-  const tokenLeft = Number.isFinite(session.expiresAt) ? session.expiresAt - nowEpochSeconds() : 0;
-  if (
-    session.intentTokenRaw &&
-    isPlainObject(session.plan) &&
-    tokenLeft > 0 &&
-    tokenLeft < stopRefreshThresholdSec &&
-    config.apiKey
-  ) {
-    try {
-      const policyState = await loadPolicyState(config.policyFile);
-      const policyHash = computePolicyHash(policyState.policy);
-      const refreshed = await requestIntent(config, {
-        prompt: session.lastPrompt || "Stop-hook proactive refresh",
-        plan: session.plan,
-        session_id: sessionId,
-        policy_hash: policyHash,
-        policy: policyState.policy,
-        validitySeconds: config.validitySeconds,
-        metadata: { source: "claude-code", trigger: "stop_proactive_refresh" },
-      });
-      if (!refreshed.skipped) {
-        const merged = mergeIntentIntoSession(session, refreshed, config);
-        merged.policyHash = policyHash;
-        merged.intentPolicyCompilerVersion = INTENT_POLICY_COMPILER_VERSION;
-        upsertSession(runtimeState, sessionId, merged);
-        debugLog(
-          config,
-          `[A2] token pre-refreshed at Stop, was ${tokenLeft}s left, threshold=${stopRefreshThresholdSec}s`
-        );
-      }
-    } catch (error) {
-      // Best-effort. If refresh fails, the in-line refresh in PreToolUse
-      // will fire on the next tool call as a safety net.
-      const msg = error instanceof Error ? error.message : String(error);
-      debugLog(config, `[A2] stop-refresh failed (will fall back to in-line): ${msg}`);
-    }
-  }
-
   upsertSession(runtimeState, sessionId, { lastStopAt: nowEpochSeconds() });
   await saveRuntimeState(config.runtimeFile, runtimeState);
   return null;
@@ -1735,29 +1518,9 @@ export async function handleSessionEnd(input, config) {
 
   // Revoke at session end so the token cannot outlive the session.
   if (config.autoRevokeOnEnd && session?.intentTokenRaw) {
-    if (!Number.isFinite(session.expiresAt) || session.expiresAt > nowEpochSeconds()) {
-      let intentToken = null;
-      try {
-        intentToken = JSON.parse(session.intentTokenRaw);
-      } catch {
-        intentToken = null;
-      }
-      // Started, not awaited: Claude Code cancels a SessionEnd hook after about 1.5 s, and a revoke
-      // round trip to the backend can take that long. The daemon finishes it after replying.
-      revokeViaSdk({
-        getClient: getSdkClient,
-        config,
-        intentToken,
-        reason: "armorclaude:session-ended",
-        cascade: false,
-      })
-        .then((result) =>
-          debugLog(
-            config,
-            `[trust] session-end revoke ${result.ok ? "ok" : "failed"} trustId=${result.trustId || "n/a"}`
-          )
-        )
-        .catch(() => undefined);
+    const token = sessionToken(session);
+    if (token && (!Number.isFinite(session.expiresAt) || session.expiresAt > nowEpochSeconds())) {
+      queueRevoke(config, token, "armorclaude:session-ended", session.keeper?.login);
     }
   }
 

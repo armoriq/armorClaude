@@ -29,6 +29,13 @@ async function pluginWithOlderSdk() {
     if (name === "@armoriq") continue;
     await symlink(path.join(modules, name), path.join(root, "node_modules", name));
   }
+  for (const name of await readdir(path.join(modules, "@armoriq"))) {
+    if (name === "sdk") continue;
+    await symlink(
+      path.join(modules, "@armoriq", name),
+      path.join(root, "node_modules", "@armoriq", name)
+    );
+  }
   const realSdk = path.join(modules, "@armoriq", "sdk");
   const pkg = JSON.parse(await readFile(path.join(realSdk, "package.json"), "utf8"));
   const stub = path.join(root, "node_modules", "@armoriq", "sdk");

@@ -13,7 +13,7 @@ async function session(t, env = {}, routes = {}) {
 }
 
 const monitorRoutes = {
-  "GET /policies/profiles/active": () => [
+  "GET /v1/policy/profiles/active": () => [
     200,
     { version: 1, policy: null, enforcementMode: "shadow" },
   ],

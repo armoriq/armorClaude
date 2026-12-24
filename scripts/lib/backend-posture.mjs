@@ -1,9 +1,7 @@
-import { readFileSync } from "node:fs";
-import path from "node:path";
-import { normalizeToolName, sha256Hex } from "./common.mjs";
-import { writePrivateFileSync } from "./fs-store.mjs";
+import { normalizeToolName } from "./common.mjs";
+import { appendDaemonLog } from "./daemon-log.mjs";
+import { edgeFor, plugin } from "./edge.mjs";
 
-export const BACKEND_TIMEOUT_MS = 2_000;
 export const UNREACHABLE_FOR_MS = 30_000;
 
 const CAPABILITIES = {
@@ -22,51 +20,40 @@ export function capabilityOf(toolName) {
   return CAPABILITY_BY_TOOL.get(norm) ?? "other";
 }
 
-function postureFile(config) {
-  return path.join(config.dataDir, "backend-posture.json");
+/** How the login stands with ArmorIQ, from the SDK's posture file for this login. */
+export function postureOf(config) {
+  if (!config.apiKey) return { kind: "signed_out" };
+  const edge = edgeFor(config, { inProcessHook: true });
+  return edge.kind === "ready"
+    ? plugin().readPosture(config.dataDir, edge.loginTag)
+    : { kind: "signed_out" };
 }
 
-function binding(config) {
-  return sha256Hex(`${config.backendEndpoint}\n${config.apiKey}`).slice(0, 16);
-}
-
-function readPosture(config) {
-  try {
-    const posture = JSON.parse(readFileSync(postureFile(config), "utf8"));
-    return posture?.binding === binding(config) ? posture : {};
-  } catch {
-    return {};
-  }
-}
-
-function writePosture(config, posture) {
-  try {
-    writePrivateFileSync(
-      postureFile(config),
-      JSON.stringify({ binding: binding(config), ...posture })
-    );
-  } catch {
-    // Unwritable data dir: the next call probes again.
-  }
-}
-
-export function backendUnreachable(config, now = Date.now()) {
-  return (readPosture(config).unreachableUntil ?? 0) > now;
-}
-
+/** True only when ArmorIQ rejected this login's key (401 key_rejected), not on any other error. */
 export function signedOut(config) {
-  return Boolean(config.apiKey) && readPosture(config).signedOut === true;
+  return Boolean(config.apiKey) && postureOf(config).kind === "key_rejected";
 }
 
-export function noteBackendUnreachable(config) {
-  writePosture(config, { unreachableUntil: Date.now() + UNREACHABLE_FOR_MS });
-}
-
-export function noteBackendStatus(config, status) {
-  if (status === 401) writePosture(config, { signedOut: true });
-  else if (status >= 500) noteBackendUnreachable(config);
-  else {
-    const posture = readPosture(config);
-    if (posture.signedOut || posture.unreachableUntil) writePosture(config, {});
+/** Records what a call to ArmorIQ answered (a response or the error it raised) for this login. */
+export function noteOutcome(config, outcome) {
+  if (!config.apiKey) return;
+  const edge = edgeFor(config, { inProcessHook: true });
+  if (edge.kind !== "ready") return;
+  // The posture reads any error but an outage as unreachable too, so a bug would look like one.
+  if (outcome instanceof Error && outcome.name !== "EdgeUnavailableError") {
+    try {
+      const message = String(outcome.message).split(config.apiKey).join("[redacted]");
+      appendDaemonLog(
+        config.dataDir,
+        `[armorclaude] ArmorIQ call failed: ${outcome.name}: ${message} at=${new Date().toISOString()}`
+      );
+    } catch {
+      // Unwritable data dir: the posture is still recorded below.
+    }
+  }
+  try {
+    plugin().notePosture(config.dataDir, edge.loginTag, outcome);
+  } catch {
+    // Unwritable data dir: the next call records it again.
   }
 }

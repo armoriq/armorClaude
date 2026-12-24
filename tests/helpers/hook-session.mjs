@@ -1,6 +1,6 @@
 import { spawn } from "node:child_process";
 import { randomUUID } from "node:crypto";
-import { existsSync } from "node:fs";
+import { existsSync, readFileSync } from "node:fs";
 import { mkdtemp } from "node:fs/promises";
 import { createServer } from "node:http";
 import os from "node:os";
@@ -37,8 +37,9 @@ export async function startBackend(routes = {}) {
         body,
         client: req.headers["x-armoriq-client"],
         monitorAware: req.headers["x-armoriq-monitor-aware"],
+        transport: req.headers["x-armoriq-transport"],
       });
-      if (route === "POST /iap/audit/batch") {
+      if (route === "POST /v1/audit" && req.headers["x-armoriq-transport"]) {
         auditRows.push(...body.rows);
         res.writeHead(200, { "content-type": "application/json" });
         res.end(JSON.stringify({ written: body.rows.length, failures: [] }));
@@ -48,11 +49,15 @@ export async function startBackend(routes = {}) {
       const handler =
         Object.entries(routes).find(([name]) => name === route)?.[1] ??
         Object.entries(routes).find(([name]) => name === bare)?.[1];
+      const answer = handler?.(body, req);
+      if (answer === "hang") return;
       const [status, reply] =
-        handler?.(body, req) ??
-        (route.startsWith("GET /policy/bundles/current")
+        answer ??
+        (route.startsWith("GET /v1/policy/bundle")
           ? [200, { orgId: "org-test", agents: [] }]
-          : [404, {}]);
+          : route === "POST /v1/tokens"
+            ? csrgToken(randomUUID())
+            : [404, {}]);
       res.writeHead(status, { "content-type": "application/json" });
       res.end(JSON.stringify(reply));
     });
@@ -83,6 +88,7 @@ export async function startHookSession(t, backend, extraEnv = {}) {
     ARMORIQ_ORG_MODE: "enforce",
     ARMORIQ_BACKEND_URL: backend.url,
     ARMORIQ_CSRG_URL: backend.url,
+    ARMORIQ_PROXY_URL: backend.url,
     ...(process.env.NODE_OPTIONS ? { NODE_OPTIONS: process.env.NODE_OPTIONS } : {}),
     ...extraEnv,
   };
@@ -107,5 +113,35 @@ export async function startHookSession(t, backend, extraEnv = {}) {
       });
       child.stdin.end(JSON.stringify({ session_id: sessionId, ...payload }));
     });
-  return { env, dataDir, sessionId, hook };
+  // The daemon's keeper mints after a hook hands it the plan; this waits until the token is in.
+  const tokenReady = () =>
+    waitFor(
+      () => {
+        try {
+          const file = path.join(dataDir, "runtime.json");
+          return Boolean(
+            JSON.parse(readFileSync(file, "utf8")).sessions?.[sessionId]?.intentTokenRaw
+          );
+        } catch {
+          return false;
+        }
+      },
+      15_000,
+      "the keeper's token"
+    );
+  return { env, dataDir, sessionId, hook, tokenReady };
+}
+
+/** CSRG's /v1/tokens answer for a minted plan, as the daemon's keeper receives it. */
+export function csrgToken(planId, jwt = `jwt-${planId}`) {
+  return [
+    200,
+    {
+      success: true,
+      jwt_token: jwt,
+      plan_id: planId,
+      plan_hash: "plan-hash",
+      expires_at: new Date(Date.now() + 3_600_000).toISOString(),
+    },
+  ];
 }

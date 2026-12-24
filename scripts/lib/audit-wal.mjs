@@ -1,6 +1,6 @@
 /** O_APPEND writes are atomic only up to PIPE_BUF (~4 KB), so appendLine caps rows at 4000 bytes or rows tear. */
 
-import { createHash } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { appendFile, open, readFile, rename, stat, unlink } from "node:fs/promises";
 import { existsSync, readdirSync, statSync } from "node:fs";
 import path from "node:path";
@@ -17,7 +17,11 @@ const DEFAULT_ROTATE_AGE_MS = 60 * 60 * 1000;
 const ROW_BUDGET_BYTES =
   MAX_LINE_BYTES -
   Buffer.byteLength(
-    JSON.stringify({ _seq: Number.MAX_SAFE_INTEGER, _enqueuedAt: Number.MAX_SAFE_INTEGER })
+    JSON.stringify({
+      client_row_id: "00000000-0000-4000-8000-000000000000",
+      _seq: Number.MAX_SAFE_INTEGER,
+      _enqueuedAt: Number.MAX_SAFE_INTEGER,
+    })
   );
 
 export const loginTag = (backend, apiKey) =>
@@ -82,7 +86,9 @@ export function createAuditWal(opts) {
   let seqCounter = 0;
 
   async function appendLine(row) {
+    // conmap drops a row whose client_row_id it already has, so a batch sent twice writes once.
     const enriched = {
+      client_row_id: randomUUID(),
       ...row,
       _seq: ++seqCounter,
       _enqueuedAt: Date.now(),
