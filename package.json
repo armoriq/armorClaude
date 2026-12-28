@@ -8,7 +8,7 @@
   "scripts": {
     "test": "node --test --import ./tests/setup/no-network.mjs",
     "check": "node --test --import ./tests/setup/no-network.mjs",
-    "lint": "oxlint --report-unused-disable-directives",
+    "lint": "oxlint --report-unused-disable-directives && node scripts/network-fence.mjs scripts",
     "format": "prettier --write .",
     "format:check": "prettier --check .",
     "build": "echo 'no build step'",
