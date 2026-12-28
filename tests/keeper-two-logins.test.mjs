@@ -1,13 +1,13 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
-import { existsSync, readFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { mkdtemp, rm } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { edgeFor, plugin } from "../scripts/lib/edge.mjs";
 import { keeperLogin, keeperRequest, queueRevoke } from "../scripts/lib/keeper-session.mjs";
-import { handleSessionEnd } from "../scripts/lib/engine.mjs";
+import { handlePreToolUse, handleSessionEnd } from "../scripts/lib/engine.mjs";
 import { updateRuntimeLocked } from "../scripts/lib/runtime-state.mjs";
 import { runtimeSessionStore } from "../scripts/lib/session-store.mjs";
 import { sendQueuedRevokesFor } from "../scripts/lib/trust-ops.mjs";
@@ -217,4 +217,85 @@ test("the keeper record a PreToolUse hook writes carries the hook's login", asyn
     sessionId
   ]?.keeper;
   assert.equal(record?.login, keeperLogin({ backendEndpoint: backend.url, apiKey: API_KEY }));
+});
+
+// regression: #642
+test("a login change queues a revoke of the old login's token, sent with the old login's key", async (t) => {
+  const { calls, A, B } = await twoLogins(t, {
+    "POST /v1/trust/revoke": (body, req) => {
+      const key = String(req.headers["x-api-key"] ?? "");
+      calls.push(["revoke", key.includes(KEY_A) ? "A" : "B", JSON.stringify(body)]);
+      return [200, { trustId: randomUUID(), delta: "d" }];
+    },
+  });
+  const sessionId = randomUUID();
+  await updateRuntimeLocked(A.runtimeFile, (state) => {
+    state.sessions[sessionId] = {
+      updatedAt: Math.floor(Date.now() / 1000),
+      keeper: keeperRequest(null, PLAN, { login: keeperLogin(A) }),
+    };
+  });
+  await daemonTick([A]);
+  calls.length = 0;
+
+  await handlePreToolUse(
+    {
+      hook_event_name: "PreToolUse",
+      session_id: sessionId,
+      tool_name: "Bash",
+      tool_input: { command: "ls" },
+    },
+    B
+  );
+  await daemonTick([A, B]);
+  const revokes = calls.filter(([kind]) => kind === "revoke");
+  assert.deepEqual(
+    revokes.map(([, who]) => who),
+    ["A"],
+    "A's tick revokes A's token"
+  );
+  assert.match(revokes[0][2], /jwt-A/);
+});
+
+// regression: #642
+test("ExitPlanMode under a new login tags the record with it and hands the old token to the old login", async (t) => {
+  const { A, B } = await twoLogins(t);
+  const configDir = await mkdtemp(path.join(os.tmpdir(), "keeper-plans-"));
+  const previous = process.env.CLAUDE_CONFIG_DIR;
+  process.env.CLAUDE_CONFIG_DIR = configDir;
+  t.after(() => {
+    if (previous === undefined) delete process.env.CLAUDE_CONFIG_DIR;
+    else process.env.CLAUDE_CONFIG_DIR = previous;
+  });
+  mkdirSync(path.join(configDir, "plans"));
+  writeFileSync(
+    path.join(configDir, "plans", "plan-s.md"),
+    `\`\`\`json\n${JSON.stringify({ goal: "edit", steps: [{ action: "Edit", mcp: "claude-code" }] })}\n\`\`\``
+  );
+  const sessionId = randomUUID();
+  const read = () => JSON.parse(readFileSync(A.runtimeFile, "utf8")).sessions[sessionId];
+  await updateRuntimeLocked(A.runtimeFile, (state) => {
+    state.sessions[sessionId] = {
+      updatedAt: Math.floor(Date.now() / 1000),
+      keeper: keeperRequest(null, PLAN, { login: keeperLogin(A) }),
+    };
+  });
+  await daemonTick([A]);
+
+  await handlePreToolUse(
+    {
+      hook_event_name: "PreToolUse",
+      session_id: sessionId,
+      transcript_path: "/x/sessions/plan-s.jsonl",
+      tool_name: "ExitPlanMode",
+      tool_input: {},
+    },
+    B
+  );
+  assert.equal(read().keeper.login, keeperLogin(B));
+  assert.equal(read().keeper.state.kind, "pending");
+  assert.equal(read().intentTokenRaw, "", "A's token is not left for B's SessionEnd");
+  const queued = JSON.parse(readFileSync(path.join(A.dataDir, "revoke-requests.jsonl"), "utf8"));
+  assert.equal(queued.login, keeperLogin(A));
+  assert.match(queued.token.jwtToken, /jwt-A/);
 });
