@@ -14,6 +14,9 @@ import {
   blockPrompt,
   denyPreTool,
   denyPreToolWithHint,
+  MODE_NOTE,
+  modeNoteFor,
+  toolsMode,
 } from "./hook-output.mjs";
 import {
   isArmorPolicyCommand,
@@ -485,6 +488,11 @@ async function startSession(input, config) {
   const cached =
     existsSync(config.policyFile) && orgModeCachedFor(config.dataDir, config.orgModeLogin);
   if (config.apiKey && cached) {
+    const announced = toolsMode(config);
+    if (announced) {
+      upsertSession(runtimeState, sessionId, { announcedMode: announced });
+      await saveRuntimeState(config.runtimeFile, runtimeState);
+    }
     syncActivePolicyFromBackend(config, "hook").catch(() => {});
   } else if (config.apiKey) {
     try {
@@ -610,7 +618,19 @@ export async function handleUserPromptSubmit(input, config) {
   const result = await promptSubmit(input, config);
   if (!input?.session_id) return result;
   const notice = await selfUpdateOnHook({ dataDir: config.dataDir, check: false });
-  return withNotice(result, notice);
+  const note = await modeChangeNote(input.session_id, config);
+  const output = withNotice(result, notice);
+  return note ? { ...output, [MODE_NOTE]: note } : output;
+}
+
+async function modeChangeNote(sessionId, config) {
+  const runtimeState = await loadRuntimeState(config.runtimeFile);
+  const announced = getSession(runtimeState, sessionId)?.announcedMode;
+  const now = toolsMode(config);
+  if (!announced || !now || announced === now) return null;
+  upsertSession(runtimeState, sessionId, { announcedMode: now });
+  await saveRuntimeState(config.runtimeFile, runtimeState);
+  return modeNoteFor(now);
 }
 
 async function promptSubmit(input, config) {
@@ -709,6 +729,12 @@ async function withOwnOrgMode(config) {
 
 export async function handlePreToolUse(input, loadedConfig) {
   const config = await withOwnOrgMode(loadedConfig);
+  const output = await preToolUse(input, config);
+  const note = input?.session_id ? await modeChangeNote(input.session_id, config) : null;
+  return note ? { ...output, [MODE_NOTE]: note } : output;
+}
+
+async function preToolUse(input, config) {
   const ctx = {};
   const output = await decidePreToolUse(input, config, ctx).catch(async (error) => {
     const problem = await policyFileProblem(config, error);

@@ -4,7 +4,7 @@ import path from "node:path";
 import { loginCommand } from "./config.mjs";
 import { monitorAfterFetch } from "./org-mode.mjs";
 import { writePrivateFileSync } from "./fs-store.mjs";
-import { isArmorReply } from "./hook-output.mjs";
+import { MODE_NOTE, isArmorReply } from "./hook-output.mjs";
 import { getSession, loadRuntimeState, saveRuntimeState, upsertSession } from "./runtime-state.mjs";
 
 export const reloginNotice = (backend) =>
@@ -41,12 +41,18 @@ async function claimNotice(config, sessionId) {
   return true;
 }
 
-/**
- * What the session sees. An org in Monitor sees nothing at all: no verdict, no
- * notice, no update line. Monitor with notes shows only what Enforce would have
- * done to each call. Otherwise the hook's answer, plus the sign-in line once.
- */
-export async function sessionOutput(event, input, config, output) {
+export async function sessionOutput(event, input, config, withNote) {
+  const { [MODE_NOTE]: note, ...rest } = withNote ?? {};
+  const output = withNote && (Object.keys(rest).length ? rest : null);
+  const shown = await hookOutput(event, input, config, output);
+  if (!note) return shown;
+  return {
+    ...shown,
+    systemMessage: shown?.systemMessage ? `${note}\n\n${shown.systemMessage}` : note,
+  };
+}
+
+async function hookOutput(event, input, config, output) {
   // An /armor reply answers the person who typed the command, so Monitor keeps it.
   if (isArmorReply(output)) return output;
   if (event === "SessionStart" ? monitorAfterFetch(config) : config.orgMonitor)
