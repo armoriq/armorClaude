@@ -38,7 +38,7 @@ async function trustSession(t, routes = {}) {
     ];
   const callTool = async (name, args) =>
     (await client.callTool({ name, arguments: args })).content.map((c) => c.text).join("");
-  return { ...session, record, callTool };
+  return { ...session, requests: backend.requests, record, callTool };
 }
 
 const bash = { hook_event_name: "PreToolUse", tool_name: "Bash", tool_input: { command: "ls" } };
@@ -110,3 +110,54 @@ test("after trust_revoke the next tool call mints no new token for the revoked p
     "a new plan mints again"
   );
 });
+
+const NEW_PLAN = { goal: "edit", steps: [{ action: "Edit", mcp: "claude-code" }] };
+const trustAnswer = () => [200, { trustId: randomUUID(), delta: "d", plan_hash: "h" }];
+
+for (const [tool, args, route, checkBody, keeperAfter] of [
+  [
+    "trust_revoke",
+    { reason: "stop", cascade: true },
+    "POST /v1/trust/revoke",
+    (body) => assert.deepEqual([body.reason, body.cascade], ["stop", true]),
+    (keeper) => assert.equal(keeper.state.kind, "revoked"),
+  ],
+  [
+    "trust_reanchor",
+    { updatedPlan: NEW_PLAN, reason: "scope grew" },
+    "POST /v1/trust/reanchor",
+    (body) => assert.deepEqual([body.reason, body.newPlan.steps[0].action], ["scope grew", "Edit"]),
+    (keeper) =>
+      assert.deepEqual(
+        [
+          keeper.state.kind,
+          keeper.state.plan.steps[0].action,
+          keeper.state.token.plan.steps[0].action,
+        ],
+        ["active", "Edit", "Edit"]
+      ),
+  ],
+  [
+    "trust_delegate",
+    { subtreePath: "/steps/[0]", delegateAgentId: "child-agent" },
+    "POST /v1/trust/delegate",
+    (body) =>
+      assert.deepEqual([body.subtreePath, body.delegateAgentId], ["/steps/[0]", "child-agent"]),
+    (keeper) => assert.equal(keeper.state.kind, "active"),
+  ],
+]) {
+  // regression: #632
+  test(`${tool} sends the session's signed token and plan id, and leaves the keeper as it should`, async (t) => {
+    const s = await trustSession(t, { [route]: trustAnswer });
+    await s.hook(bash);
+    await s.tokenReady();
+    const token = JSON.parse(s.record().intentTokenRaw);
+
+    assert.doesNotMatch(await s.callTool(tool, args), /failed/);
+    const bodies = s.requests.filter((r) => r.route === route).map((r) => r.body);
+    assert.equal(bodies.length, 1);
+    assert.deepEqual([bodies[0].token, bodies[0].planId], [token.jwtToken, token.planId]);
+    checkBody(bodies[0]);
+    keeperAfter(s.record().keeper);
+  });
+}
