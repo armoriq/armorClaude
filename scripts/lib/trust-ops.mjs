@@ -48,13 +48,20 @@ async function withToken(config, session, call) {
   }
 }
 
-/** Revokes the session's token at CSRG; the keeper then never mints for the session again. */
 export async function revokeSession(config, sessionId, session, { reason, cascade }) {
   const result = await withToken(config, session, (ctx, token) =>
     plugin().revoke(ctx, token, reason, { cascade })
   );
-  if (result.ok)
-    await setKeeperState(config, sessionId, () => ({ kind: "revoked", at: Date.now() }));
+  if (result.ok) {
+    await setKeeperState(config, sessionId, (state) => {
+      const plan = state?.plan ?? session?.plan;
+      return {
+        kind: "revoked",
+        at: Date.now(),
+        ...(plan ? { planHash: plugin().planHashOf(plan) } : {}),
+      };
+    });
+  }
   return result;
 }
 

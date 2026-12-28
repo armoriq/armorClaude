@@ -29,7 +29,7 @@ import {
   planCheckDenial,
   resolvePlan,
 } from "./intent.mjs";
-import { keeperLogin, keeperRequest, queueRevoke } from "./keeper-session.mjs";
+import { keeperLogin, keeperRequest, queueRevoke, revokedFor } from "./keeper-session.mjs";
 import { PolicyFileError, computePolicyHash, evaluatePolicy, loadPolicyState } from "./policy.mjs";
 import { normalizePolicyIr } from "./policy-ir.mjs";
 import { INTENT_PLAN_FORMAT, INTENT_PLAN_ZOD, normalizeIntentPlan } from "./intent-schema.mjs";
@@ -1169,6 +1169,14 @@ async function decidePreToolUse(input, config, ctx = {}) {
           ? {}
           : { plan, planCaptured: true, allowedActions: [...extractAllowedActions(plan)] }),
       });
+    }
+    if (!keeper && revokedFor(session, plan)) {
+      const deny = denyOrAllow(
+        config,
+        "intent_token_revoked",
+        "ArmorClaude intent token was revoked for this plan. Call register_intent_plan with a new plan to continue."
+      );
+      if (deny) return deny;
     }
     localPlan = plan;
     if (session.keeper?.billing === "degraded") {

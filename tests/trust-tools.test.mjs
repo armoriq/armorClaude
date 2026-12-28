@@ -1,0 +1,112 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import { randomUUID } from "node:crypto";
+import { readFileSync } from "node:fs";
+import path from "node:path";
+import { fileURLToPath } from "node:url";
+import { Client } from "@modelcontextprotocol/sdk/client/index.js";
+import { StdioClientTransport } from "@modelcontextprotocol/sdk/client/stdio.js";
+import { savePolicyState } from "../scripts/lib/policy.mjs";
+import { csrgToken, startBackend, startHookSession } from "./helpers/hook-session.mjs";
+
+const policyServer = path.resolve(
+  path.dirname(fileURLToPath(import.meta.url)),
+  "..",
+  "scripts",
+  "policy-mcp.mjs"
+);
+
+async function trustSession(t, routes = {}) {
+  const backend = await startBackend({
+    "POST /v1/tokens": () => csrgToken(randomUUID()),
+    ...routes,
+  });
+  const session = await startHookSession(t, backend);
+  const client = new Client({ name: "trust-tools-test", version: "0.0.0" });
+  await client.connect(
+    new StdioClientTransport({
+      command: process.execPath,
+      args: [policyServer],
+      env: { ...session.env, CLAUDE_CODE_SESSION_ID: session.sessionId },
+      stderr: "ignore",
+    })
+  );
+  t.after(() => client.close());
+  const record = () =>
+    JSON.parse(readFileSync(path.join(session.dataDir, "runtime.json"), "utf8")).sessions[
+      session.sessionId
+    ];
+  const callTool = async (name, args) =>
+    (await client.callTool({ name, arguments: args })).content.map((c) => c.text).join("");
+  return { ...session, record, callTool };
+}
+
+const bash = { hook_event_name: "PreToolUse", tool_name: "Bash", tool_input: { command: "ls" } };
+
+// regression: #631
+test("a registered plan stays revoked after the policy changes", async (t) => {
+  const s = await trustSession(t, {
+    "POST /v1/trust/revoke": () => [200, { trustId: randomUUID(), delta: "d" }],
+  });
+  await s.callTool("register_intent_plan", {
+    goal: "list the directory",
+    steps: [{ action: "Bash", mcp: "claude-code", arguments: { command: "ls" } }],
+  });
+  await s.hook(bash);
+  await s.tokenReady();
+  assert.match(await s.callTool("trust_revoke", { reason: "stop" }), /Token revoked/);
+  await savePolicyState(path.join(s.dataDir, "policy.json"), {
+    version: 2,
+    policy: {
+      schemaVersion: "armor.policy.v1",
+      kind: "PolicyProfile",
+      metadata: { name: "changed", description: "" },
+      defaults: { decision: "allow", conflictResolution: "deny_overrides" },
+      statements: [
+        {
+          id: "no-glob",
+          effect: "forbid",
+          principal: { type: "agent", id: "claude-code" },
+          action: { type: "tool", eq: "Glob" },
+          resource: { type: "workspace", scope: "current" },
+          conditions: [],
+        },
+      ],
+    },
+  });
+
+  const after = await s.hook(bash);
+  assert.equal(after?.hookSpecificOutput?.permissionDecision, "deny");
+  assert.equal(s.record().keeper.state.kind, "revoked");
+});
+
+// regression: #631
+test("after trust_revoke the next tool call mints no new token for the revoked plan", async (t) => {
+  const s = await trustSession(t, {
+    "POST /v1/trust/revoke": () => [200, { trustId: randomUUID(), delta: "d" }],
+  });
+  await s.hook(bash);
+  await s.tokenReady();
+  assert.match(await s.callTool("trust_revoke", { reason: "stop" }), /Token revoked/);
+  assert.equal(s.record().keeper.state.kind, "revoked");
+
+  const after = await s.hook(bash);
+  assert.equal(s.record().keeper.state.kind, "revoked", "no pending mint for the revoked plan");
+  assert.equal(after?.hookSpecificOutput?.permissionDecision, "deny");
+  assert.equal(s.record().intentTokenRaw, "", "the revoked token no longer allows calls");
+
+  assert.match(
+    await s.callTool("register_intent_plan", {
+      goal: "print the directory",
+      steps: [{ action: "Bash", mcp: "claude-code", arguments: { command: "pwd" } }],
+    }),
+    /Intent registered/
+  );
+  await s.hook({ ...bash, tool_input: { command: "pwd" } });
+  await s.tokenReady();
+  assert.deepEqual(
+    [s.record().keeper.state.kind, s.record().keeper.state.plan.steps[0].arguments.command],
+    ["active", "pwd"],
+    "a new plan mints again"
+  );
+});

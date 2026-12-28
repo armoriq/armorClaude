@@ -19,6 +19,13 @@ export function queueRevoke(config, token, reason, login = keeperLogin(config)) 
 // A session working on this plan, or refused for it as too large, needs no new mint.
 const SETTLED = new Set(["pending", "active", "pending_reanchor", "too_large"]);
 
+export function revokedFor(session, plan) {
+  const state = session?.keeper?.state;
+  return (
+    state?.kind === "revoked" && (!state.planHash || state.planHash === plugin().planHashOf(plan))
+  );
+}
+
 /**
  * The keeper record that asks the daemon to mint (or re-anchor) for `plan`, or null when the
  * session's record already works on this plan and nothing forces a new token. A new plan on an
@@ -31,6 +38,7 @@ export function keeperRequest(session, plan, { policy, policyHash, force = false
   const state = current?.state;
   // A record another login minted is that login's token: never kept, never re-anchored under this key.
   const fresh = force || Boolean(login && current?.login && current.login !== login);
+  if (revokedFor(session, plan)) return null;
   if (!fresh && SETTLED.has(state?.kind) && plugin().planHashOf(state.plan) === planHash)
     return null;
   const generation = (current?.generation ?? 0) + 1;
