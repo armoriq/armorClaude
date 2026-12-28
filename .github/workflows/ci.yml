@@ -36,6 +36,9 @@ jobs:
             exit 1
           fi
 
+      - name: Runtime dependency audit
+        run: npm audit --omit=dev --audit-level=high
+
       - name: Format check
         run: npm run format:check
 
