@@ -29,7 +29,13 @@ import {
   planCheckDenial,
   resolvePlan,
 } from "./intent.mjs";
-import { keeperLogin, keeperRequest, queueRevoke, revokedFor } from "./keeper-session.mjs";
+import {
+  keeperLogin,
+  keeperRequest,
+  queueRevoke,
+  revokeOtherLoginToken,
+  revokedFor,
+} from "./keeper-session.mjs";
 import { PolicyFileError, computePolicyHash, evaluatePolicy, loadPolicyState } from "./policy.mjs";
 import { normalizePolicyIr } from "./policy-ir.mjs";
 import { INTENT_PLAN_FORMAT, INTENT_PLAN_ZOD, normalizeIntentPlan } from "./intent-schema.mjs";
@@ -1077,6 +1083,7 @@ async function decidePreToolUse(input, config, ctx = {}) {
   // the mint path runs fresh below. Otherwise a new `armoriq login` silently
   // has no effect until the token expires.
   let forceMint = false;
+  revokeOtherLoginToken(config, session);
   if (invalidateTokenOnKeyChange(session, config)) {
     debugLog(config, "API key changed (prefix differs); discarded cached token for fresh mint");
     upsertSession(runtimeState, sessionId, session);
@@ -1365,6 +1372,10 @@ async function handleExitPlanModeCapture(input, sessionId, config) {
         if (config.apiKey) {
           const policyState = await loadPolicyState(config.policyFile);
           const policyHash = computePolicyHash(policyState.policy);
+          if (revokeOtherLoginToken(config, session)) {
+            session.intentTokenRaw = "";
+            session.expiresAt = 0;
+          }
           const keeper = keeperRequest(session, plan, {
             policy: policyState.policy,
             policyHash,

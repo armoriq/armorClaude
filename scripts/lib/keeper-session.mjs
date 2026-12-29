@@ -16,6 +16,26 @@ export function queueRevoke(config, token, reason, login = keeperLogin(config)) 
   );
 }
 
+function tokenOf(session) {
+  const fromKeeper = session?.keeper?.state?.token;
+  if (fromKeeper?.jwtToken) return fromKeeper;
+  try {
+    const token = JSON.parse(session?.intentTokenRaw ?? "");
+    return token?.jwtToken ? token : null;
+  } catch {
+    return null;
+  }
+}
+
+export function revokeOtherLoginToken(config, session) {
+  const owner = session?.keeper?.login;
+  if (!owner || owner === keeperLogin(config)) return false;
+  const token = tokenOf(session);
+  if (!token || token.expiresAt < Date.now() / 1000) return false;
+  queueRevoke(config, token, "armorclaude:login-changed", owner);
+  return true;
+}
+
 // A session working on this plan, or refused for it as too large, needs no new mint.
 const SETTLED = new Set(["pending", "active", "pending_reanchor", "too_large"]);
 
