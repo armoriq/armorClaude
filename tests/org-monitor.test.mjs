@@ -197,6 +197,52 @@ for (const [label, cachedMode, pull, check] of [
   });
 }
 
+for (const [from, to, label] of [
+  ["enforce", { mode: "shadow" }, "Quiet"],
+  ["shadow", { mode: "enforce" }, "Block"],
+  ["enforce", { mode: "shadow", notices: true }, "Show in chat"],
+]) {
+  // regression: #635
+  test(`a session that started on a cached ${from} mode says once that the mode is now ${label}`, async (t) => {
+    const backend = await startBackend({ "GET /v1/policy/profiles/active": () => "hang" });
+    const { hook, dataDir } = await startHookSession(t, backend, { ARMORIQ_ORG_MODE: "" });
+    const login = loginTag(backend.url, API_KEY);
+    const modeFile = path.join(dataDir, "org-mode.json");
+    await savePolicyState(path.join(dataDir, "policy.json"), { version: 1, policy: POLICY });
+    await writeFile(modeFile, JSON.stringify({ mode: from, login }));
+    await hook({ hook_event_name: "SessionStart" });
+    await writeFile(modeFile, JSON.stringify({ ...to, login }));
+
+    const prompt = await hook({ hook_event_name: "UserPromptSubmit", prompt: "tidy the repo" });
+    assert.match(prompt?.systemMessage ?? "", new RegExp(`Tools mode is now ${label}:`));
+    const again = await hook({ hook_event_name: "UserPromptSubmit", prompt: "and the docs" });
+    assert.doesNotMatch(JSON.stringify(again), /Tools mode is now/);
+  });
+}
+
+// regression: #635
+test("a mode change that lands after the first prompt is said once at the next tool call", async (t) => {
+  const backend = await startBackend({ "GET /v1/policy/profiles/active": () => "hang" });
+  const { hook, dataDir } = await startHookSession(t, backend, { ARMORIQ_ORG_MODE: "" });
+  const login = loginTag(backend.url, API_KEY);
+  const modeFile = path.join(dataDir, "org-mode.json");
+  await savePolicyState(path.join(dataDir, "policy.json"), { version: 1, policy: POLICY });
+  await writeFile(modeFile, JSON.stringify({ mode: "enforce", login }));
+  await hook({ hook_event_name: "SessionStart" });
+  const prompt = await hook({ hook_event_name: "UserPromptSubmit", prompt: "tidy the repo" });
+  assert.doesNotMatch(JSON.stringify(prompt), /Tools mode is now/);
+  await writeFile(modeFile, JSON.stringify({ mode: "shadow", login }));
+
+  const glob = await hook({
+    hook_event_name: "PreToolUse",
+    tool_name: "Glob",
+    tool_input: { pattern: "*" },
+  });
+  assert.match(glob?.systemMessage ?? "", /Tools mode is now Quiet:/);
+  const next = await hook({ hook_event_name: "UserPromptSubmit", prompt: "and the docs" });
+  assert.doesNotMatch(JSON.stringify(next), /Tools mode is now/);
+});
+
 test("an org in Monitor shows nothing in the session from the session start that learns it, and an Enforce org shows its sign-in line from the same point", async (t) => {
   const mode = { enforcementMode: "shadow" };
   const backend = await startBackend({
