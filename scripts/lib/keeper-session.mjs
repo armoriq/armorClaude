@@ -41,9 +41,15 @@ const SETTLED = new Set(["pending", "active", "pending_reanchor", "too_large"]);
 
 export function revokedFor(session, plan) {
   const state = session?.keeper?.state;
-  return (
-    state?.kind === "revoked" && (!state.planHash || state.planHash === plugin().planHashOf(plan))
-  );
+  if (state?.kind !== "revoked") return false;
+  const hash = state.planHash ?? (session.plan && plugin().planHashOf(session.plan));
+  return hash === plugin().planHashOf(plan);
+}
+
+export function pinRevokedPlan(session) {
+  const state = session?.keeper?.state;
+  if (state?.kind !== "revoked" || state.planHash || !session.plan) return session?.keeper;
+  return { ...session.keeper, state: { ...state, planHash: plugin().planHashOf(session.plan) } };
 }
 
 /**
