@@ -7,6 +7,7 @@ Changes to the ArmorClaude plugin, newest first. A stable install picks up code 
 ## [0.3.1] - 2026-12-29
 
 - fix: `trust_revoke` stays in force: the next tool call no longer mints a new token for the revoked plan (#631)
+- fix: a revoke recorded before 0.3.1 stays tied to the plan it revoked, so a new plan registered or approved later mints again (#656)
 - fix: the shared file lock is exclusive again, and works on volumes without hard links such as exFAT, so concurrent hooks no longer lose `runtime.json` writes (#626)
 - fix: the daemon's audit drain stops when the backend defers rows, instead of looping and growing `current.jsonl` (#627)
 - fix: a login change revokes the old login's token once instead of dropping it, and an Enforce session can register a plan and mint again under the new login (#641, #642)
