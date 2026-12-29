@@ -9,6 +9,7 @@ import { loadRuntimeState, updateRuntimeLocked } from "./runtime-state.mjs";
 // hook writes (mergeIntentIntoSession in engine.mjs).
 function withKeeperToken(session, apiKey) {
   const state = session.keeper.state;
+  if (state.kind === "revoked") return { ...session, intentTokenRaw: "", expiresAt: 0 };
   if (state.kind !== "active" && state.kind !== "pending_reanchor") return session;
   return {
     ...session,
