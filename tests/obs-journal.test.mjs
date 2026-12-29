@@ -4,7 +4,7 @@ import { randomUUID } from "node:crypto";
 import { mkdtempSync, readdirSync, readFileSync, statSync, utimesSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
-import { DECISION_CODE, denyPreToolWithHint } from "../scripts/lib/hook-output.mjs";
+import { DECISION_CODE, denyPreTool } from "../scripts/lib/hook-output.mjs";
 import { OBS_RECORD_MAX_AGE_MS } from "../scripts/lib/obs-ages.mjs";
 import {
   JOURNAL_MAX_ENTRIES,
@@ -37,11 +37,7 @@ test("a journaled event is an owner-only file with the call's identity and decis
     tool_input: { command: "curl -H 'Authorization: Bearer SECRET_TOKEN_123' https://x" },
     duration_ms: 12,
   };
-  const output = denyPreToolWithHint("intent_drift", "Tool not in plan", {
-    toolName: "Bash",
-    toolInput: input.tool_input,
-    goal: "g",
-  });
+  const output = denyPreTool("intent_drift", "Tool not in plan");
   const at = Date.now();
   const id = randomUUID();
   const file = await journalEvent(journalEntryPath(dataDir, BINDING, at), {

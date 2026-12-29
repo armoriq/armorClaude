@@ -15,39 +15,6 @@ export const denyPreTool = (code, reason) => preToolDecision(code, "deny", reaso
 
 export const askPreTool = (code, reason) => preToolDecision(code, "ask", reason);
 
-/**
- * A deny that also gives the model the exact register_intent_plan JSON, read from
- * permissionDecisionReason, so it can correct itself in one turn.
- */
-export function denyPreToolWithHint(code, reason, args = {}) {
-  const { toolName = "Tool", toolInput, goal, knownPlan } = args;
-  const newStep = {
-    action: toolName,
-    description: `Use ${toolName} to ${goal || "make progress on the user's task"}`,
-  };
-  if (toolInput && typeof toolInput === "object" && Object.keys(toolInput).length > 0) {
-    newStep.arguments = toolInput;
-  }
-  let suggestedPlan;
-  if (knownPlan && Array.isArray(knownPlan.steps) && knownPlan.steps.length > 0) {
-    suggestedPlan = {
-      goal: knownPlan.goal || goal || "extend prior plan",
-      steps: [...knownPlan.steps, newStep],
-    };
-  } else {
-    suggestedPlan = {
-      goal: goal || `Run ${toolName}`,
-      steps: [newStep],
-    };
-  }
-  const hint =
-    `\n\nTo unblock: call register_intent_plan with this JSON:\n` +
-    "```json\n" +
-    JSON.stringify(suggestedPlan, null, 2) +
-    "\n```";
-  return denyPreTool(code, reason + hint);
-}
-
 /** Omitting permissionDecision defers to Claude Code's own permission prompts; setting allow would bypass them. */
 export function allowWithNotice(systemMessage) {
   return {

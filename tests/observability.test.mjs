@@ -6,7 +6,7 @@ import { mkdtempSync, readdirSync, readFileSync, statSync, writeFileSync } from 
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { loadConfigWithLogins } from "./helpers/login-profile.mjs";
-import { denyPreToolWithHint } from "../scripts/lib/hook-output.mjs";
+import { denyPreTool } from "../scripts/lib/hook-output.mjs";
 import { JOURNAL_MAX_ENTRIES } from "../scripts/lib/obs-journal.mjs";
 import {
   NodeTracerProvider,
@@ -150,10 +150,7 @@ test("PreToolUse deny records a blocked policy evaluation under the rule's code,
   await observeHook(
     "PreToolUse",
     { session_id: "sess-deny", tool_name: "Bash", tool_input: { command: "rm -rf /" } },
-    denyPreToolWithHint("intent_plan_missing", "no registered plan", {
-      toolName: "Bash",
-      toolInput: { command: "rm -rf /" },
-    }),
+    denyPreTool("intent_plan_missing", "no registered plan"),
     config
   );
   await observeHook("SessionEnd", { session_id: "sess-deny" }, null, config);

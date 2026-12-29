@@ -2,11 +2,9 @@ import { readFileSync, renameSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { loginTag } from "./audit-wal.mjs";
 import { ensurePrivateDirSync } from "./fs-store.mjs";
-import { extractAllowedActions } from "./intent-schema.mjs";
 import { loadRuntimeState, updateRuntimeLocked } from "./runtime-state.mjs";
 
-// The keeper's token, written into the fields the hooks read it from, the ones a mint inside a
-// hook writes (mergeIntentIntoSession in engine.mjs).
+// The keeper's token, written into the fields the hooks read it from.
 function withKeeperToken(session, apiKey) {
   const state = session.keeper.state;
   if (state.kind === "revoked") return { ...session, intentTokenRaw: "", expiresAt: 0 };
@@ -15,7 +13,6 @@ function withKeeperToken(session, apiKey) {
     ...session,
     intentTokenRaw: JSON.stringify(state.token),
     plan: state.plan,
-    allowedActions: [...extractAllowedActions(state.plan)],
     expiresAt: state.token.expiresAt,
     ...(apiKey.length >= 16 ? { apiKeyPrefix: apiKey.slice(0, 16) } : {}),
   };

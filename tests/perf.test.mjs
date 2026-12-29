@@ -34,7 +34,6 @@ function buildPerfConfig(tmpDir) {
     planningEnabled: false,
     autoReanchor: false,
     autoRevokeOnEnd: false,
-    strictParamCheck: false,
     debug: false,
     sanitize: { maxChars: 2000, maxDepth: 4, maxKeys: 50, maxItems: 50 },
   };
@@ -104,7 +103,6 @@ test("PERF: warm-path Bash with valid plan p95 < 100ms (engine handler only)", a
       sessions: {
         "sess-warm": {
           plan: { goal: "warm-path test", steps: [{ action: "Bash" }] },
-          allowedActions: ["bash"],
           lastPrompt: "warm-path test",
           updatedAt: Math.floor(Date.now() / 1000),
           startedAt: Math.floor(Date.now() / 1000),

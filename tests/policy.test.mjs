@@ -4,7 +4,6 @@ import { mkdtemp } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { handlePreToolUse, handleUserPromptSubmit } from "../scripts/lib/engine.mjs";
-import { checkToolAgainstPlan } from "../scripts/lib/intent.mjs";
 import {
   computePolicyHash,
   evaluatePolicy,
@@ -119,16 +118,6 @@ test("savePolicyState persists canonical IR without legacy rules mirror", async 
     type: "tool",
     in: ["Read", "Grep", "Glob"],
   });
-});
-
-test("checkToolAgainstPlan rejects tool drift", () => {
-  const decision = checkToolAgainstPlan({
-    plan: { steps: [{ action: "read_file" }] },
-    toolName: "web_fetch",
-    toolInput: {},
-  });
-  assert.equal(decision.allowed, false);
-  assert.match(decision.reason, /not in plan/i);
 });
 
 test("handleUserPromptSubmit no longer processes policy commands (removed for security)", async () => {
@@ -444,10 +433,6 @@ test("handlePreToolUse drops a cached intent token when the policy hash changes"
       hook_event_name: "PreToolUse",
       session_id: "stale",
       tool_name: "Bash",
-      intentTokenRaw: JSON.stringify({
-        tokenId: "old-from-resumed-input",
-        plan: { steps: [{ action: "Bash" }] },
-      }),
       tool_input: { command: "psql -c '\\dt'" },
     },
     config
@@ -535,65 +520,32 @@ test("handlePreToolUse denies missing intent when strict", async () => {
   assert.match(output?.hookSpecificOutput?.permissionDecisionReason || "", /intent plan missing/i);
 });
 
-test("Phase 4 A3: deny output for missing plan includes a register_intent_plan hint", async () => {
-  const tmp = await mkdtemp(path.join(os.tmpdir(), "armorclaude-a3-missing-"));
-  const config = buildConfig(tmp, { intentRequired: true });
-  await writeEnforcingPolicy(config);
-  const output = await handlePreToolUse(
-    {
-      hook_event_name: "PreToolUse",
-      session_id: "session-a3-1",
-      tool_name: "edit",
-      tool_input: { file_path: "x.txt", old_string: "a", new_string: "b" },
-    },
-    config
-  );
-  const reason = output?.hookSpecificOutput?.permissionDecisionReason || "";
-  assert.equal(output?.hookSpecificOutput?.permissionDecision, "deny");
-  assert.match(reason, /register_intent_plan/, "reason should reference register_intent_plan");
-  assert.match(reason, /```json/, "reason should include a JSON code block");
-  assert.match(
-    reason,
-    /"action":\s*"edit"/,
-    "reason should include the blocked tool in the suggestion"
-  );
-});
-
-test("Phase 4 A3: deny on drift extends the existing plan in the hint", async () => {
-  const tmp = await mkdtemp(path.join(os.tmpdir(), "armorclaude-a3-drift-"));
-  const config = buildConfig(tmp, { intentRequired: true });
-  await writeEnforcingPolicy(config);
-  const { writeFile } = await import("node:fs/promises");
-  // Local-plan-only path (no intentTokenRaw) so the local drift check fires
-  // and returns the actionable hint that extends the cached plan.
-  await writeFile(
-    config.runtimeFile,
-    JSON.stringify({
-      sessions: {
-        "drift-1": {
-          plan: { goal: "the original task", steps: [{ action: "Read" }] },
-          allowedActions: ["read"],
-          lastPrompt: "the original task",
-        },
+for (const [what, plan, said] of [
+  ["with no plan", undefined, /plan missing for this session: Edit is not planned/],
+  ["off the plan", { steps: [{ action: "Read" }] }, /tool not in plan \(Edit\)/],
+]) {
+  // regression: #571
+  test(`a call blocked ${what} is told what was not planned and the format, never its own arguments`, async () => {
+    const tmp = await mkdtemp(path.join(os.tmpdir(), "armorclaude-deny-"));
+    const config = buildConfig(tmp, { intentRequired: true });
+    await writeEnforcingPolicy(config);
+    await writeJson(config.runtimeFile, { sessions: { "deny-1": { plan } } });
+    const output = await handlePreToolUse(
+      {
+        hook_event_name: "PreToolUse",
+        session_id: "deny-1",
+        tool_name: "Edit",
+        tool_input: { file_path: "blocked.txt", old_string: "a", new_string: "b" },
       },
-    })
-  );
-  const output = await handlePreToolUse(
-    {
-      hook_event_name: "PreToolUse",
-      session_id: "drift-1",
-      tool_name: "edit",
-      tool_input: { file_path: "y.txt", old_string: "a", new_string: "b" },
-    },
-    config
-  );
-  const reason = output?.hookSpecificOutput?.permissionDecisionReason || "";
-  assert.equal(output?.hookSpecificOutput?.permissionDecision, "deny");
-  assert.match(reason, /register_intent_plan/);
-  // The hint should preserve the existing Read step AND add the new edit step
-  assert.match(reason, /"action":\s*"Read"/);
-  assert.match(reason, /"action":\s*"edit"/);
-});
+      config
+    );
+    const reason = output?.hookSpecificOutput?.permissionDecisionReason || "";
+    assert.equal(output?.hookSpecificOutput?.permissionDecision, "deny");
+    assert.match(reason, said);
+    assert.match(reason, /register_intent_plan with a plan of the whole task/);
+    assert.doesNotMatch(reason, /blocked\.txt/);
+  });
+}
 
 test("handlePreToolUse fast-paths read-only tools without intent (Phase 4 A1)", async () => {
   const tmp = await mkdtemp(path.join(os.tmpdir(), "armorclaude-test-"));
@@ -627,7 +579,6 @@ test("handlePreToolUse allows tool when local plan matches (no backend)", async 
       sessions: {
         "local-1": {
           plan: { steps: [{ action: "Read" }], metadata: { goal: "read x" } },
-          allowedActions: ["read"],
           updatedAt: Math.floor(Date.now() / 1000),
         },
       },
@@ -657,7 +608,6 @@ test("handlePreToolUse denies drift when local plan exists (no backend)", async 
       sessions: {
         "local-2": {
           plan: { steps: [{ action: "Read" }], metadata: { goal: "read x" } },
-          allowedActions: ["read"],
           updatedAt: Math.floor(Date.now() / 1000),
         },
       },
@@ -691,7 +641,6 @@ test("handlePreToolUse replaces stale local plan with fresh pending-plan.json", 
       sessions: {
         "multi-1": {
           plan: { steps: [{ action: "Read" }], metadata: { goal: "old read" } },
-          allowedActions: ["read"],
           updatedAt: Math.floor(Date.now() / 1000),
         },
       },
@@ -703,8 +652,6 @@ test("handlePreToolUse replaces stale local plan with fresh pending-plan.json", 
     path.join(tmp, "pending-plan.json"),
     JSON.stringify({
       plan: { steps: [{ action: "Bash" }], metadata: { goal: "list etc" } },
-      tokenRaw: "",
-      allowedActions: ["bash"],
       registeredAt: Date.now(),
     }),
     "utf8"
