@@ -135,11 +135,11 @@
                 "message": "ArmorIQ calls go through @armoriq/sdk."
               },
               {
-                "name": "https",
+                "name": "node:http",
                 "message": "ArmorIQ calls go through @armoriq/sdk."
               },
               {
-                "name": "node:http",
+                "name": "https",
                 "message": "ArmorIQ calls go through @armoriq/sdk."
               },
               {
@@ -147,11 +147,101 @@
                 "message": "ArmorIQ calls go through @armoriq/sdk."
               },
               {
+                "name": "http2",
+                "message": "ArmorIQ calls go through @armoriq/sdk."
+              },
+              {
                 "name": "node:http2",
                 "message": "ArmorIQ calls go through @armoriq/sdk."
               },
               {
+                "name": "tls",
+                "message": "ArmorIQ calls go through @armoriq/sdk."
+              },
+              {
                 "name": "node:tls",
+                "message": "ArmorIQ calls go through @armoriq/sdk."
+              },
+              {
+                "name": "net",
+                "message": "ArmorIQ calls go through @armoriq/sdk."
+              },
+              {
+                "name": "node:net",
+                "message": "ArmorIQ calls go through @armoriq/sdk."
+              },
+              {
+                "name": "dgram",
+                "message": "ArmorIQ calls go through @armoriq/sdk."
+              },
+              {
+                "name": "node:dgram",
+                "message": "ArmorIQ calls go through @armoriq/sdk."
+              },
+              {
+                "name": "axios",
+                "message": "ArmorIQ calls go through @armoriq/sdk."
+              },
+              {
+                "name": "undici",
+                "message": "ArmorIQ calls go through @armoriq/sdk."
+              }
+            ],
+            "patterns": [
+              {
+                "group": ["@armoriq/sdk/dist/*"],
+                "message": "Import @armoriq/sdk or @armoriq/sdk/plugin, not its dist files."
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "files": ["scripts/daemon.mjs", "scripts/lib/daemon-client.mjs"],
+      "rules": {
+        "no-restricted-imports": [
+          "error",
+          {
+            "paths": [
+              {
+                "name": "http",
+                "message": "ArmorIQ calls go through @armoriq/sdk."
+              },
+              {
+                "name": "node:http",
+                "message": "ArmorIQ calls go through @armoriq/sdk."
+              },
+              {
+                "name": "https",
+                "message": "ArmorIQ calls go through @armoriq/sdk."
+              },
+              {
+                "name": "node:https",
+                "message": "ArmorIQ calls go through @armoriq/sdk."
+              },
+              {
+                "name": "http2",
+                "message": "ArmorIQ calls go through @armoriq/sdk."
+              },
+              {
+                "name": "node:http2",
+                "message": "ArmorIQ calls go through @armoriq/sdk."
+              },
+              {
+                "name": "tls",
+                "message": "ArmorIQ calls go through @armoriq/sdk."
+              },
+              {
+                "name": "node:tls",
+                "message": "ArmorIQ calls go through @armoriq/sdk."
+              },
+              {
+                "name": "dgram",
+                "message": "ArmorIQ calls go through @armoriq/sdk."
+              },
+              {
+                "name": "node:dgram",
                 "message": "ArmorIQ calls go through @armoriq/sdk."
               },
               {
