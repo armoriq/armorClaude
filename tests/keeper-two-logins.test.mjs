@@ -11,6 +11,7 @@ import { handlePreToolUse, handleSessionEnd } from "../scripts/lib/engine.mjs";
 import { updateRuntimeLocked } from "../scripts/lib/runtime-state.mjs";
 import { runtimeSessionStore } from "../scripts/lib/session-store.mjs";
 import { sendQueuedRevokesFor } from "../scripts/lib/trust-ops.mjs";
+import { savePolicyState } from "../scripts/lib/policy.mjs";
 import { API_KEY, csrgToken, startBackend, startHookSession } from "./helpers/hook-session.mjs";
 import { loadConfigWithLogins } from "./helpers/login-profile.mjs";
 
@@ -298,4 +299,96 @@ test("ExitPlanMode under a new login tags the record with it and hands the old t
   const queued = JSON.parse(readFileSync(path.join(A.dataDir, "revoke-requests.jsonl"), "utf8"));
   assert.equal(queued.login, keeperLogin(A));
   assert.match(queued.token.jwtToken, /jwt-A/);
+});
+
+// regression: #641
+test("an Enforce session that requires intent is minted by the new login once it registers a plan", async (t) => {
+  const { calls, A, B } = await twoLogins(t);
+  await savePolicyState(B.policyFile, {
+    version: 1,
+    policy: {
+      schemaVersion: "armor.policy.v1",
+      kind: "PolicyProfile",
+      metadata: { name: "confirmed", description: "" },
+      defaults: { decision: "allow", conflictResolution: "deny_overrides" },
+      statements: [
+        {
+          id: "hold-webfetch",
+          effect: "require_approval",
+          principal: { type: "agent", id: "claude-code" },
+          action: { type: "tool", eq: "WebFetch" },
+          resource: { type: "workspace", scope: "current" },
+          conditions: [],
+        },
+      ],
+    },
+  });
+  const sessionId = randomUUID();
+  const bash = {
+    hook_event_name: "PreToolUse",
+    session_id: sessionId,
+    tool_name: "Bash",
+    tool_input: { command: "ls" },
+  };
+  const registerPlan = () =>
+    writeFileSync(
+      path.join(B.dataDir, `pending-plan.${sessionId}.json`),
+      JSON.stringify({ sessionId, plan: PLAN, tokenRaw: "" })
+    );
+  registerPlan();
+  await handlePreToolUse(bash, A);
+  await daemonTick([A]);
+  assert.equal(await handlePreToolUse(bash, A), null, "A's session runs on A's token");
+  calls.length = 0;
+
+  registerPlan();
+  await handlePreToolUse(bash, B);
+  await daemonTick([A, B]);
+  assert.deepEqual(calls, [["mint", "B"]]);
+  assert.equal(await handlePreToolUse(bash, B), null, "B's token allows the call");
+});
+
+// regression: #641
+test("an Enforce session denied for a missing plan after a login change queues the old token's revoke once", async (t) => {
+  const { A, B } = await twoLogins(t);
+  await savePolicyState(B.policyFile, {
+    version: 1,
+    policy: {
+      schemaVersion: "armor.policy.v1",
+      kind: "PolicyProfile",
+      metadata: { name: "confirmed", description: "" },
+      defaults: { decision: "allow", conflictResolution: "deny_overrides" },
+      statements: [
+        {
+          id: "hold-webfetch",
+          effect: "require_approval",
+          principal: { type: "agent", id: "claude-code" },
+          action: { type: "tool", eq: "WebFetch" },
+          resource: { type: "workspace", scope: "current" },
+          conditions: [],
+        },
+      ],
+    },
+  });
+  const sessionId = randomUUID();
+  const bash = {
+    hook_event_name: "PreToolUse",
+    session_id: sessionId,
+    tool_name: "Bash",
+    tool_input: { command: "ls" },
+  };
+  writeFileSync(
+    path.join(B.dataDir, `pending-plan.${sessionId}.json`),
+    JSON.stringify({ sessionId, plan: PLAN, tokenRaw: "" })
+  );
+  await handlePreToolUse(bash, A);
+  await daemonTick([A]);
+
+  for (let i = 0; i < 3; i++)
+    assert.match(JSON.stringify(await handlePreToolUse(bash, B)), /intent plan missing/);
+  const queued = readFileSync(path.join(B.dataDir, "revoke-requests.jsonl"), "utf8")
+    .trim()
+    .split("\n");
+  assert.equal(queued.length, 1);
+  assert.match(queued[0], /jwt-A/);
 });

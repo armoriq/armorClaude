@@ -1021,6 +1021,19 @@ async function decidePreToolUse(input, config, ctx = {}) {
     }
   }
 
+  // Auto-reload on credential change: if the cached token was minted with
+  // a different API key than the one currently configured, discard it so
+  // the mint path runs fresh below. Otherwise a new `armoriq login` silently
+  // has no effect until the token expires.
+  const priorSession = getSession(runtimeState, sessionId);
+  if (priorSession) revokeOtherLoginToken(config, priorSession);
+  const keyChanged = Boolean(priorSession && invalidateTokenOnKeyChange(priorSession, config));
+  if (keyChanged) {
+    debugLog(config, "API key changed (prefix differs); discarded cached token for fresh mint");
+    delete priorSession.keeper;
+    await saveRuntimeState(config.runtimeFile, runtimeState);
+  }
+
   // --- Consume pending plan from register_intent_plan MCP tool ---
   // Always consume if a pending file exists — the MCP handler only writes
   // it when Claude has registered a NEW plan, and stale plans must be
@@ -1078,17 +1091,7 @@ async function decidePreToolUse(input, config, ctx = {}) {
   // --- Intent token verification ---
   // Reuse the runtimeState loaded above instead of re-reading from disk.
   const session = getSession(runtimeState, sessionId) || {};
-  // Auto-reload on credential change: if the cached token was minted with
-  // a different API key than the one currently configured, discard it so
-  // the mint path runs fresh below. Otherwise a new `armoriq login` silently
-  // has no effect until the token expires.
-  let forceMint = false;
-  revokeOtherLoginToken(config, session);
-  if (invalidateTokenOnKeyChange(session, config)) {
-    debugLog(config, "API key changed (prefix differs); discarded cached token for fresh mint");
-    upsertSession(runtimeState, sessionId, session);
-    forceMint = true;
-  }
+  let forceMint = keyChanged;
   if (invalidateTokenOnCompilerChange(session)) {
     debugLog(config, "Intent policy compiler changed; discarded cached intent token");
     upsertSession(runtimeState, sessionId, session);
