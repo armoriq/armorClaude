@@ -37,6 +37,7 @@ import {
   keeperRequest,
   queueRevoke,
   revokeOtherLoginToken,
+  pinRevokedPlan,
   revokedFor,
 } from "./keeper-session.mjs";
 import { PolicyFileError, computePolicyHash, evaluatePolicy, loadPolicyState } from "./policy.mjs";
@@ -1111,8 +1112,10 @@ async function decidePreToolUse(input, config, ctx = {}) {
       pending.tokenRaw && pending.intentPolicyCompilerVersion === INTENT_POLICY_COMPILER_VERSION
         ? { intentTokenRaw: pending.tokenRaw, expiresAt: pending.expiresAt }
         : {};
+    const pinnedKeeper = pinRevokedPlan(getSession(runtimeState, sessionId));
     upsertSession(runtimeState, sessionId, {
       ...pendingToken,
+      ...(pinnedKeeper ? { keeper: pinnedKeeper } : {}),
       plan: pending.plan,
       planCaptured: false,
       allowedActions: Array.isArray(pending.allowedActions) ? pending.allowedActions : [],
@@ -1422,6 +1425,8 @@ async function handleExitPlanModeCapture(input, sessionId, config) {
           `captured plan from ExitPlanMode: ${plan.steps.length} steps (${plan.metadata?.source || "heuristic"})`
         );
 
+        const pinnedKeeper = pinRevokedPlan(session);
+        if (pinnedKeeper) session.keeper = pinnedKeeper;
         session.plan = plan;
         session.planCaptured = false;
         session.allowedActions = Array.from(extractAllowedActions(plan));

@@ -1,7 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
-import { readFileSync } from "node:fs";
+import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
@@ -161,3 +161,76 @@ for (const [tool, args, route, checkBody, keeperAfter] of [
     keeperAfter(s.record().keeper);
   });
 }
+
+function revokeAsBefore(s) {
+  const file = path.join(s.dataDir, "runtime.json");
+  const runtime = JSON.parse(readFileSync(file, "utf8"));
+  runtime.sessions[s.sessionId].keeper.state = { kind: "revoked", at: Date.now() };
+  writeFileSync(file, JSON.stringify(runtime));
+}
+
+// regression: #656
+test("a session revoked before plan hashes were saved keeps its old plan revoked", async (t) => {
+  const s = await trustSession(t, {
+    "POST /v1/trust/revoke": () => [200, { trustId: randomUUID(), delta: "d" }],
+  });
+  await s.hook(bash);
+  await s.tokenReady();
+  assert.match(await s.callTool("trust_revoke", { reason: "stop" }), /Token revoked/);
+  revokeAsBefore(s);
+
+  const after = await s.hook(bash);
+  assert.equal(after?.hookSpecificOutput?.permissionDecision, "deny");
+  assert.equal(s.record().keeper.state.kind, "revoked");
+});
+
+// regression: #656
+test("a session revoked before plan hashes were saved mints again for a new plan", async (t) => {
+  const s = await trustSession(t, {
+    "POST /v1/trust/revoke": () => [200, { trustId: randomUUID(), delta: "d" }],
+  });
+  await s.hook(bash);
+  await s.tokenReady();
+  assert.match(await s.callTool("trust_revoke", { reason: "stop" }), /Token revoked/);
+  revokeAsBefore(s);
+
+  assert.match(
+    await s.callTool("register_intent_plan", {
+      goal: "print the directory",
+      steps: [{ action: "Bash", mcp: "claude-code", arguments: { command: "pwd" } }],
+    }),
+    /Intent registered/
+  );
+  const after = await s.hook({ ...bash, tool_input: { command: "pwd" } });
+  assert.notEqual(after?.hookSpecificOutput?.permissionDecision, "deny");
+  await s.tokenReady();
+  assert.deepEqual(
+    [s.record().keeper.state.kind, s.record().keeper.state.plan.steps[0].arguments.command],
+    ["active", "pwd"]
+  );
+});
+
+// regression: #656
+test("a session revoked before plan hashes were saved mints again for an approved plan", async (t) => {
+  const s = await trustSession(t, {
+    "POST /v1/trust/revoke": () => [200, { trustId: randomUUID(), delta: "d" }],
+  });
+  await s.hook(bash);
+  await s.tokenReady();
+  assert.match(await s.callTool("trust_revoke", { reason: "stop" }), /Token revoked/);
+  revokeAsBefore(s);
+
+  const plans = path.join(s.env.HOME, ".claude", "plans");
+  mkdirSync(plans, { recursive: true });
+  writeFileSync(path.join(plans, "notes.md"), "# Edit the notes\n\n1. Use `Edit` on notes.md\n");
+  await s.hook({
+    hook_event_name: "PreToolUse",
+    transcript_path: "/x/sessions/notes.jsonl",
+    tool_name: "ExitPlanMode",
+    tool_input: {},
+  });
+  assert.deepEqual(
+    [s.record().keeper.state.kind, s.record().keeper.state.plan.steps[0].action],
+    ["pending", "Edit"]
+  );
+});
