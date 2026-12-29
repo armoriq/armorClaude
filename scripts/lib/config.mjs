@@ -2,6 +2,7 @@ import { createRequire } from "node:module";
 import path from "node:path";
 import { claudeConfigDir } from "./claude-paths.mjs";
 import { parseBoolean } from "./common.mjs";
+import { loginTag } from "./audit-wal.mjs";
 import { signedOut } from "./backend-posture.mjs";
 import {
   orgModeForced,
@@ -83,6 +84,7 @@ export const REQUEST_CONFIG_KEYS = [
   "orgMonitorNotices",
   "orgModeForced",
   "orgModeUnknown",
+  "orgModeLogin",
 ];
 
 const USABLE_KEY = /^ak_(test|live|claw)_/;
@@ -168,6 +170,7 @@ export function loadConfig(env = process.env) {
   const hadUnusableKey = Boolean(apiKey) && !keyLooksUsable;
   if (hadUnusableKey) apiKey = "";
   const effectiveApiKey = apiKey;
+  const orgModeLogin = effectiveApiKey ? loginTag(backendEndpoint, effectiveApiKey) : undefined;
 
   const config = {
     // Paths / endpoints
@@ -197,11 +200,12 @@ export function loadConfig(env = process.env) {
 
     ...loginEnforcement(
       effectiveApiKey,
-      orgMonitorFor(dataDir, env),
-      orgModeUnknownFor(dataDir, env)
+      orgMonitorFor(dataDir, env, orgModeLogin),
+      orgModeUnknownFor(dataDir, env, orgModeLogin)
     ),
+    orgModeLogin,
     orgModeForced: orgModeForced(env),
-    orgMonitorNotices: orgMonitorNoticesFor(dataDir, env),
+    orgMonitorNotices: orgMonitorNoticesFor(dataDir, env, orgModeLogin),
     hadUnusableKey,
     autoReanchor: true,
     autoRevokeOnEnd: true,

@@ -40,7 +40,7 @@ import { PolicyFileError, computePolicyHash, evaluatePolicy, loadPolicyState } f
 import { normalizePolicyIr } from "./policy-ir.mjs";
 import { INTENT_PLAN_FORMAT, INTENT_PLAN_ZOD, normalizeIntentPlan } from "./intent-schema.mjs";
 import { extractPlanJsonBlock, parsePlanFile, resolvePlanFilePath } from "./planner.mjs";
-import { localOnly, notSignedIn, withBackendPosture } from "./config.mjs";
+import { localOnly, loginEnforcement, notSignedIn, withBackendPosture } from "./config.mjs";
 import { capabilityOf } from "./backend-posture.mjs";
 import { sessionToken } from "./trust-ops.mjs";
 import { readJson, writePrivateFile } from "./fs-store.mjs";
@@ -68,7 +68,17 @@ import {
   resolveV2Hold,
   signedOutReason,
 } from "./v2-decision.mjs";
-import { dropWouldBe, monitorAfterFetch, rememberWouldBe, takeWouldBe } from "./org-mode.mjs";
+import {
+  dropWouldBe,
+  monitorAfterFetch,
+  orgModeCachedByOther,
+  orgModeCachedFor,
+  orgModeUnknownFor,
+  orgMonitorFor,
+  orgMonitorNoticesFor,
+  rememberWouldBe,
+  takeWouldBe,
+} from "./org-mode.mjs";
 import { evaluateOpa } from "./opa-client.mjs";
 import { compileToOpaInput } from "./policy-compiler.mjs";
 import { selfUpdateOnHook, withNotice } from "./self-update.mjs";
@@ -473,7 +483,7 @@ async function startSession(input, config) {
   // With a cached policy and org mode the session starts on them and the pull runs alongside; a
   // first session on this machine waits for one pull, so the org policy applies before any tool.
   const cached =
-    existsSync(config.policyFile) && existsSync(path.join(config.dataDir, "org-mode.json"));
+    existsSync(config.policyFile) && orgModeCachedFor(config.dataDir, config.orgModeLogin);
   if (config.apiKey && cached) {
     syncActivePolicyFromBackend(config, "hook").catch(() => {});
   } else if (config.apiKey) {
@@ -681,7 +691,24 @@ async function policyFileProblem(config, error) {
   return error;
 }
 
-export async function handlePreToolUse(input, config) {
+async function withOwnOrgMode(config) {
+  if (!config.apiKey || !config.orgModeUnknown) return config;
+  if (!orgModeCachedByOther(config.dataDir, config.orgModeLogin)) return config;
+  await syncActivePolicyFromBackend(config, "hook").catch(() => {});
+  const { dataDir, orgModeLogin: login } = config;
+  return {
+    ...config,
+    ...loginEnforcement(
+      config.apiKey,
+      orgMonitorFor(dataDir, {}, login),
+      orgModeUnknownFor(dataDir, {}, login)
+    ),
+    orgMonitorNotices: orgMonitorNoticesFor(dataDir, {}, login),
+  };
+}
+
+export async function handlePreToolUse(input, loadedConfig) {
+  const config = await withOwnOrgMode(loadedConfig);
   const ctx = {};
   const output = await decidePreToolUse(input, config, ctx).catch(async (error) => {
     const problem = await policyFileProblem(config, error);
