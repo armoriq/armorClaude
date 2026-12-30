@@ -50,6 +50,9 @@ jobs:
         with:
           fetch-depth: 0
 
+      - name: main runs on the stable SDK, not @armoriq/sdk-dev
+        run: test "$(jq '.dependencies["@armoriq/sdk"] | contains("sdk-dev")' package.json)" = false
+
       - name: Changed plugin code carries a higher marketplace version
         env:
           BASE: ${{ github.event.pull_request.base.sha }}
