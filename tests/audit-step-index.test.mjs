@@ -6,11 +6,13 @@ import path from "node:path";
 import { boundPlan, startBackend, startHookSession, waitFor } from "./helpers/hook-session.mjs";
 
 const PLAN_ID = randomUUID();
+const LONG = `echo ${"x".repeat(3000)}`;
 const PLAN = boundPlan(
   "inspect the repo",
   ["Bash", { command: { lit: "ls" } }],
   ["Bash", { command: { free: null } }],
-  ["Skill", { skill: { free: null } }]
+  ["Skill", { skill: { free: null } }],
+  ["Grep", { pattern: { lit: LONG } }]
 );
 
 async function plannedSession(t) {
@@ -39,18 +41,19 @@ async function plannedSession(t) {
   return { ...session, backend };
 }
 
-async function stepsFor(t, calls) {
+async function rowsFor(t, calls) {
   const { backend, hook } = await plannedSession(t);
   for (const [tool_name, tool_input, event = "PostToolUse"] of calls) {
     await hook({ hook_event_name: event, tool_name, tool_input, tool_response: { ok: true } });
   }
   await hook({ hook_event_name: "Stop" });
   await waitFor(() => backend.auditRows.length === calls.length, 15_000, "every audit row");
-  return backend.auditRows.map((row) => row.step_index);
+  return backend.auditRows;
 }
+const indicesFor = async (t, calls) => (await rowsFor(t, calls)).map((row) => row.step_index);
 
 test("a repeated tool is recorded against the next plan step it matches, not the first", async (t) => {
-  const steps = await stepsFor(t, [
+  const steps = await indicesFor(t, [
     ["Bash", { command: "ls" }],
     ["Skill", { skill: "review" }],
     ["Bash", { command: "ls" }],
@@ -60,7 +63,7 @@ test("a repeated tool is recorded against the next plan step it matches, not the
 
 // regression: #571
 test("a call with other parameters takes the unconstrained step, not the first of its tool", async (t) => {
-  const steps = await stepsFor(t, [
+  const steps = await indicesFor(t, [
     ["Bash", { command: "pwd" }],
     ["Bash", { command: "ls" }],
     ["Skill", { skill: "review" }],
@@ -69,7 +72,7 @@ test("a call with other parameters takes the unconstrained step, not the first o
 });
 
 test("a failed call does not use up its step, so the retry lands on the same step", async (t) => {
-  const steps = await stepsFor(t, [
+  const steps = await indicesFor(t, [
     ["Bash", { command: "ls" }, "PostToolUseFailure"],
     ["Bash", { command: "ls" }],
     ["Bash", { command: "ls" }],
@@ -78,9 +81,28 @@ test("a failed call does not use up its step, so the retry lands on the same ste
 });
 
 test("once every matching step is used, a further call falls back to the first match", async (t) => {
-  const steps = await stepsFor(t, [
+  const steps = await indicesFor(t, [
     ["Skill", { skill: "a" }],
     ["Skill", { skill: "b" }],
   ]);
   assert.deepEqual(steps, [2, 2]);
+});
+
+// regression: #571
+test("a call its planned step would not pass runs and its row names the argument, never the value", async (t) => {
+  const rows = await rowsFor(t, [
+    ["Skill", { skill: "a" }],
+    ["Skill", { skill: "a", args: "secret-value" }, "PostToolUseFailure"],
+    ["Grep", { pattern: LONG }],
+    ["Grep", { pattern: "other" }],
+  ]);
+  assert.deepEqual(
+    rows.map((row) => row.input.armoriq_plan),
+    [
+      undefined,
+      { reason: "argument_not_in_plan", step: 2, argument: "args" },
+      undefined,
+      { reason: "argument_mismatch", step: 3, argument: "pattern" },
+    ]
+  );
 });

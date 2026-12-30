@@ -1,6 +1,6 @@
 import { isDeepStrictEqual } from "node:util";
 import { z } from "zod";
-import { normalizeToolName, redactSecrets, sanitizeParams } from "./common.mjs";
+import { isPlainObject, normalizeToolName, redactSecrets, sanitizeParams } from "./common.mjs";
 import { plugin } from "./edge.mjs";
 import { callOf, toolPair } from "./tool-registry.mjs";
 
@@ -59,13 +59,30 @@ const NEEDS_ARGUMENTS = new Set([
 ]);
 const HAS_DESCRIPTION = new Set(["bash", "powershell", "agent", "task"]);
 
+const isDeferred = (value) =>
+  isPlainObject(value) && "deferred" in value && Object.keys(value).length === 1;
+
+// The plan is signed and sent, so a value that holds a secret is left open. A file path has to stay exact.
+function withoutSecrets(stated) {
+  const clean = redactSecrets(stated);
+  const kept = ([name, value]) =>
+    isDeferred(value) ||
+    plugin().FILE_PATH_ARGUMENTS.has(name) ||
+    isDeepStrictEqual(clean[name], value);
+  return Object.fromEntries(
+    Object.entries(stated).map((entry) => (kept(entry) ? entry : [entry[0], { free: null }]))
+  );
+}
+
 function statedStep({ action, arguments: stated }, mcpName) {
   const pair = toolPair(action, mcpName);
   const builtIn = pair.mcp === mcpName ? normalizeToolName(pair.tool) : "";
   if (!stated || (NEEDS_ARGUMENTS.has(builtIn) && !Object.keys(stated).length)) return pair;
   return {
     ...pair,
-    arguments: HAS_DESCRIPTION.has(builtIn) ? { description: { free: null }, ...stated } : stated,
+    arguments: withoutSecrets(
+      HAS_DESCRIPTION.has(builtIn) ? { description: { free: null }, ...stated } : stated
+    ),
   };
 }
 
@@ -77,7 +94,7 @@ export function planFromIntent({ goal, steps }, mcpName) {
   );
 }
 
-/** A one-step plan of a call nobody planned. A value the plugin cuts or redacts is left open. */
+/** A one-step plan of a call nobody planned, with what the plugin cuts or redacts left open. None for a name too long to sign. */
 export function planFromCall(toolName, toolInput, { goal, mcpName, sanitize }) {
   const call = callOf(toolName, toolInput, mcpName);
   const kept = redactSecrets(sanitizeParams(call.arguments, sanitize));

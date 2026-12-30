@@ -13,6 +13,7 @@ function withKeeperToken(session, apiKey) {
     ...session,
     intentTokenRaw: JSON.stringify(state.token),
     plan: state.plan,
+    planTrigger: state.mint?.trigger,
     expiresAt: state.token.expiresAt,
     ...(apiKey.length >= 16 ? { apiKeyPrefix: apiKey.slice(0, 16) } : {}),
   };

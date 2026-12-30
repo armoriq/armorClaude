@@ -1,7 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { randomUUID } from "node:crypto";
-import { readFileSync } from "node:fs";
+import { createHash, randomUUID } from "node:crypto";
+import { readFileSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
@@ -164,14 +164,126 @@ test("after trust_revoke the next tool call mints no new token for the revoked p
   );
 });
 
+const triggerOf = (turn, message) => ({
+  turn,
+  request_sha256: createHash("sha256").update(message).digest("hex"),
+});
+
 // regression: #571
-test("a registration that leaves arguments out is answered with how to fix it and registers nothing", async (t) => {
-  const s = await trustSession(t);
-  const steps = [{ action: "Bash" }];
-  assert.match(
-    await s.callTool("register_intent_plan", { goal: "list", steps }),
-    /nothing was registered\.\nStep 1 \(Bash\) states no arguments/
+test("a registered plan is minted and re-anchored with the trigger of the turn it was registered in", async (t) => {
+  const s = await trustSession(t, { "POST /v1/trust/reanchor": csrgReanchor });
+  const prompt = (text) => s.hook({ hook_event_name: "UserPromptSubmit", prompt: text });
+  const sent = (route) => s.requests.filter((r) => r.route === route).map((r) => r.body);
+  const settled = (turn) =>
+    waitFor(
+      () => {
+        const { state } = s.record().keeper ?? {};
+        return state?.kind === "active" && state.mint.trigger.turn === turn;
+      },
+      15_000,
+      `the token of turn ${turn}`
+    );
+  await prompt("list the files");
+  const refused = await s.callTool("register_intent_plan", {
+    goal: "list",
+    steps: [{ action: "Bash" }],
+  });
+  assert.match(refused, /nothing was registered\.\nStep 1 \(Bash\) states no arguments/);
+  await s.callTool("register_intent_plan", LS_PLAN);
+  await s.hook(bash);
+  await settled(1);
+  const [mint] = sent("POST /v1/tokens");
+  const step = {
+    tool: "Bash",
+    mcp: "claude-code",
+    arguments: { command: { lit: "ls" }, description: { free: null } },
+  };
+  assert.deepEqual(mint.plan, { version: "2", goal: "list", steps: [step] });
+  assert.deepEqual(mint.trigger, triggerOf(1, "list the files"));
+
+  await prompt("again");
+  await s.hook(bash);
+  assert.equal(sent("POST /v1/trust/reanchor").length, 0, "a call alone re-anchors nothing");
+  await s.callTool("register_intent_plan", LS_PLAN);
+  await s.hook(bash);
+  await settled(2);
+  await prompt("now edit");
+  await s.callTool("trust_reanchor", { updatedPlan: NEW_PLAN });
+  await s.hook({ ...bash, tool_name: "Edit", tool_input: { file_path: "/a" } });
+  await settled(3);
+  assert.deepEqual(
+    sent("POST /v1/trust/reanchor").map((body) => [body.newPlan.steps[0].tool, body.trigger]),
+    [
+      ["Bash", triggerOf(2, "again")],
+      ["Edit", triggerOf(3, "now edit")],
+    ]
   );
+});
+
+// regression: #571
+test("a plan ArmorIQ refuses stops the next call with its message, until a new plan is registered", async (t) => {
+  let refuse = true;
+  const s = await trustSession(t, {
+    "POST /v1/tokens": () =>
+      refuse
+        ? [400, { error: "plan_format", path: "/steps/[0]/tool", message: "tool is too long" }]
+        : csrgToken(randomUUID()),
+  });
+  await savePolicyState(path.join(s.dataDir, "policy.json"), {
+    version: 1,
+    policy: forbid("Glob"),
+  });
+  await s.callTool("register_intent_plan", LS_PLAN);
+  await s.hook(bash);
+  await waitFor(() => s.record().keeper?.state.kind === "plan_refused", 15_000, "the refused plan");
+  const stopped = await s.hook(bash);
+  assert.equal(stopped?.hookSpecificOutput?.permissionDecision, "deny");
+  assert.match(
+    stopped.hookSpecificOutput.permissionDecisionReason,
+    /refused this session's plan: \/steps\/\[0\]\/tool: tool is too long/
+  );
+  refuse = false;
+  await s.callTool("register_intent_plan", { ...LS_PLAN, goal: "list again" });
+  assert.equal(await s.hook(bash), null);
+  await s.tokenReady();
+});
+
+// regression: #571
+test("a policy change asks again for a refused plan, and the next call does not show the old refusal", async (t) => {
+  const s = await trustSession(t, {
+    "POST /v1/tokens": () => [400, { error: "plan_format", path: "/goal", message: "too long" }],
+  });
+  const policy = path.join(s.dataDir, "policy.json");
+  await savePolicyState(policy, { version: 1, policy: forbid("Glob") });
+  await s.callTool("register_intent_plan", LS_PLAN);
+  await s.hook(bash);
+  await waitFor(() => s.record().keeper?.state.kind === "plan_refused", 15_000, "the refused plan");
+  await savePolicyState(policy, { version: 2, policy: forbid("Grep") });
+  assert.equal(await s.hook(bash), null);
+});
+
+// regression: #665
+test("a plan registered after the token expired gets a new token and runs", async (t) => {
+  const s = await trustSession(t, {});
+  await savePolicyState(path.join(s.dataDir, "policy.json"), {
+    version: 1,
+    policy: forbid("Glob"),
+  });
+  await s.callTool("register_intent_plan", LS_PLAN);
+  await s.hook(bash);
+  await s.tokenReady();
+  const file = path.join(s.dataDir, "runtime.json");
+  const runtime = JSON.parse(readFileSync(file, "utf8"));
+  const expired = runtime.sessions[s.sessionId];
+  expired.expiresAt = 1;
+  writeFileSync(file, JSON.stringify(runtime));
+  const refused = await s.hook(bash);
+  assert.match(refused?.hookSpecificOutput?.permissionDecisionReason, /intent token expired/);
+
+  await s.callTool("register_intent_plan", LS_PLAN);
+  assert.equal(await s.hook(bash), null);
+  await s.tokenReady();
+  assert.notEqual(s.record().intentTokenRaw, expired.intentTokenRaw);
 });
 
 const trustAnswer = (body) =>

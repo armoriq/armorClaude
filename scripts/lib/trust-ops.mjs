@@ -2,7 +2,7 @@ import { readFileSync, readdirSync, renameSync, rmSync } from "node:fs";
 import path from "node:path";
 import { edgeFor, plugin } from "./edge.mjs";
 import { appendPrivateFileSync } from "./fs-store.mjs";
-import { keeperLogin } from "./keeper-session.mjs";
+import { keeperLogin, turnTrigger } from "./keeper-session.mjs";
 import { runtimeSessionStore } from "./session-store.mjs";
 
 /** The session's signed token: the keeper's, else one a hook minted before the keeper ran. */
@@ -67,8 +67,9 @@ export async function revokeSession(config, sessionId, session, { reason, cascad
 
 /** Ties the session's token to `plan` at CSRG; later checks run against the new plan. */
 export async function reanchorSession(config, sessionId, session, plan, reason) {
+  const trigger = turnTrigger(session);
   const result = await withToken(config, session, (ctx, token) =>
-    plugin().reanchor(ctx, token, plan, reason)
+    plugin().reanchor(ctx, token, plan, reason, trigger)
   );
   if (result.ok) {
     await setKeeperState(config, sessionId, (state) =>
@@ -76,7 +77,8 @@ export async function reanchorSession(config, sessionId, session, plan, reason) 
         ? {
             kind: "active",
             plan,
-            token: { ...state.token, plan },
+            mint: { trigger: result.trigger },
+            token: result.token,
             receivedAt: state.receivedAt,
             validitySeconds: state.validitySeconds,
           }

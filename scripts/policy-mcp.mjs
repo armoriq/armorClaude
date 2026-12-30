@@ -4,6 +4,7 @@ import path from "node:path";
 import { z } from "zod";
 import { loadConfig } from "./lib/config.mjs";
 import { ensurePrivateDir, writeJson } from "./lib/fs-store.mjs";
+import { turnTrigger } from "./lib/keeper-session.mjs";
 import { delegateSession, reanchorSession, revokeSession } from "./lib/trust-ops.mjs";
 import {
   loadRuntimeState,
@@ -156,13 +157,13 @@ async function run() {
       // read the pointer the engine stamps into runtime.json on every hook.
       // Honor CLAUDE_CODE_SESSION_ID first in case a future Claude Code sets it.
       let sessionId = process.env.CLAUDE_CODE_SESSION_ID || "";
-      if (!sessionId) {
-        try {
-          const rs = await loadRuntimeState(config.runtimeFile);
-          sessionId = getActiveSessionId(rs);
-        } catch {
-          /* runtime file unreadable — fall back to session-less pending file */
-        }
+      let trigger;
+      try {
+        const runtimeState = await loadRuntimeState(config.runtimeFile);
+        sessionId ||= getActiveSessionId(runtimeState);
+        trigger = turnTrigger(runtimeState.sessions[sessionId]);
+      } catch {
+        /* runtime file unreadable: fall back to the session-less pending file */
       }
 
       // The daemon's keeper signs the plan in the background; the next tool call hands it over.
@@ -171,12 +172,13 @@ async function run() {
       await writeJson(pendingPath, {
         sessionId: sessionId || undefined,
         plan,
+        trigger,
         registeredAt: Date.now(),
       });
 
       const tokenInfo = config.apiKey
         ? "ArmorIQ signs it in the background."
-        : "No ArmorIQ backend configured — plan stored locally.";
+        : "No ArmorIQ backend is configured, so the plan is stored locally.";
 
       return toTextResult(`Intent registered: ${plan.steps.length} steps. ${tokenInfo}`, {
         steps: plan.steps.length,
@@ -275,7 +277,9 @@ async function run() {
         "tamper-evident lineage in the IAP audit log. Re-mints the working " +
         "token so subsequent tool calls succeed.",
       inputSchema: {
-        updatedPlan: INTENT_PLAN_ZOD.describe("The revised plan structure"),
+        updatedPlan: INTENT_PLAN_ZOD.describe(
+          "The revised plan, in the format of register_intent_plan"
+        ),
         reason: z
           .string()
           .optional()

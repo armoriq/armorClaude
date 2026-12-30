@@ -1,5 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
+import { redactSecrets } from "../scripts/lib/common.mjs";
 import {
   INTENT_PLAN_ZOD,
   INTENT_PLAN_FORMAT,
@@ -10,6 +11,7 @@ import {
 const stated = (action, args) =>
   planFromIntent({ goal: "g", steps: [{ action, arguments: args }] }, "claude-code");
 const open = { free: null };
+const secret = "Authorization: Bearer abcdefghijklmnop";
 
 test("INTENT_PLAN_ZOD rejects empty goal", () => {
   const result = INTENT_PLAN_ZOD.safeParse({
@@ -52,6 +54,15 @@ for (const [action, args, step] of [
     { to: { deferred: "step 1" } },
     { mcp: "my_bank", tool: "send_money", arguments: { to: { deferred: "step 1" } } },
   ],
+  [
+    "mcp__web__post",
+    { path: secret, headers: [secret], note: { free: secret }, from: { deferred: secret } },
+    {
+      mcp: "web",
+      tool: "post",
+      arguments: { path: { lit: secret }, headers: open, note: open, from: { deferred: secret } },
+    },
+  ],
   ["mcp__bank__balance", {}, { mcp: "bank", tool: "balance", arguments: {} }],
   ["EnterPlanMode", {}, { tool: "EnterPlanMode", arguments: {} }],
 ]) {
@@ -83,12 +94,16 @@ test("the example agents are shown is a plan that registers", () => {
 });
 
 // regression: #571
+test("a redacted secret leaves only the marker", () => {
+  assert.equal(redactSecrets(`export K=AKIA${"A".repeat(16)}`), "export K=<redacted>");
+});
+
 test("a plan made from a call fixes each value, and leaves open what is cut or redacted except a file path", () => {
   const long = "x".repeat(3000);
   const call = {
     file_path: `/${long}`,
     content: long,
-    header: "Authorization: Bearer abcdefghijklmnop",
+    header: secret,
     options: { lit: 1 },
   };
   const { steps } = planFromCall("Write", call, {

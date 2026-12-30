@@ -140,8 +140,9 @@ armorClaude/
 │   └── lib/
 │       ├── engine.mjs            # Main handlers for all hook events
 │       ├── config.mjs            # Configuration (env vars + userConfig)
-│       ├── planner.mjs           # Plan parsing (plan file + JSON block)
-│       ├── intent.mjs            # Intent token requests and plan checks
+│       ├── planner.mjs           # The plan file's JSON block
+│       ├── intent-schema.mjs     # Plan format, and the signed plan built from it
+│       ├── intent.mjs            # Plan checks
 │       ├── iap-service.mjs       # IAP backend (audit) and SDK trust calls
 │       ├── policy.mjs            # Policy evaluation & management
 │       ├── runtime-state.mjs     # Session & tool discovery tracking
@@ -226,10 +227,13 @@ Whether calls are blocked comes from your login and the workspace mode above, no
 ArmorClaude supports two plan generation strategies:
 
 ### 1. Claude's Built-in Plan Mode (primary)
-When Claude operates in plan mode, it writes a plan file and calls `ExitPlanMode`. ArmorClaude intercepts `ExitPlanMode` via the `PreToolUse` hook, parses the plan file, and sends it to ArmorIQ for intent token generation.
+When Claude operates in plan mode, it writes a plan file and calls `ExitPlanMode`. ArmorClaude intercepts `ExitPlanMode` via the `PreToolUse` hook, reads the plan's JSON block, and sends it to ArmorIQ for intent token generation. A plan file with no valid JSON plan registers nothing.
 
 ### 2. MCP Tool (when plan mode is off)
-A directive injected via `UserPromptSubmit` instructs Claude to call `register_intent_plan` as its first tool call. Claude produces the plan as the tool's arguments — using its own LLM in the same turn, with no separate API key or extra LLM call. The MCP tool handler sends the plan to ArmorIQ for a signed intent token.
+A directive injected via `UserPromptSubmit` instructs Claude to call `register_intent_plan` as its first tool call. Claude produces the plan as the tool's arguments, using its own LLM in the same turn, with no separate API key or extra LLM call. ArmorIQ signs it in the background.
+
+### What a step states
+Every step names each argument its call will pass: the exact value, `{"free": null}` for text Claude writes later, or `{"deferred": "step 1"}` for a value an earlier step returns. A file path is always the exact value. A value that holds a secret, such as a bearer token in a command, is left open in the plan. A step that leaves its arguments out is refused, and the answer says how to fix it.
 
 ## Policy Commands
 
@@ -256,7 +260,7 @@ MCP tools: `policy_read`, `register_intent_plan`, and Trust Update tools. There 
 
 ## Security Model
 
-- **Intent Drift Detection**: Every tool call is checked against the approved plan. Unauthorized tools are blocked.
+- **Intent Drift Detection**: Every tool call is checked against the approved plan. Unauthorized tools are blocked. A planned tool called with other arguments runs, and its audit row says which argument was not planned.
 - **Token Expiry**: Intent tokens have configurable TTL (default 60s). Expired tokens block all tool calls.
 - **Data Class Detection**: Automatic PCI, PAYMENT, PHI, PII detection in tool parameters.
 - **Crypto Policy Binding**: Optional Merkle tree binding via CSRG ensures policy rules can't be tampered with after token issuance.

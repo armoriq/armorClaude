@@ -583,35 +583,49 @@ test("the PreToolUse hook applies a workspace folder rule to direct and shell re
   );
 });
 
-// regression: armoriq-sdk-customer-ts#877
-test("a held call in a session whose plan is too large to sign is blocked with why, and the plan is not minted again", async (t) => {
-  const backend = await startBackend({
-    "GET /v1/policy/bundle": () => [200, BUNDLE],
-    "POST /v1/tokens": () => [413, { message: "plan too large" }],
-  });
-  const { hook, dataDir, sessionId } = await startHookSession(t, backend);
-  const keeper = () => {
-    try {
-      return JSON.parse(readFileSync(path.join(dataDir, "runtime.json"), "utf8")).sessions[
-        sessionId
-      ]?.keeper;
-    } catch {
-      return undefined;
-    }
-  };
-  const bash = { hook_event_name: "PreToolUse", tool_name: "Bash", tool_input: { command: "ls" } };
-  await hook(bash);
-  await waitFor(() => keeper()?.state?.kind === "too_large", 15_000, "the too-large mark");
+for (const [state, refusal, why] of [
+  // regression: armoriq-sdk-customer-ts#877
+  ["too_large", [413, { message: "plan too large" }], /too large\. Register a new plan/],
+  [
+    "plan_refused",
+    [400, { error: "plan_format", path: "/steps/[0]", message: "a lit is too deep" }],
+    /refused this session's plan \(\/steps\/\[0\]: a lit is too deep\)\. Register a new plan/,
+  ],
+]) {
+  // regression: #571
+  test(`a held call in a session whose plan is ${state} is blocked with why, and the plan is not minted again`, async (t) => {
+    const backend = await startBackend({
+      "GET /v1/policy/bundle": () => [200, BUNDLE],
+      "POST /v1/tokens": () => refusal,
+    });
+    const { hook, dataDir, sessionId } = await startHookSession(t, backend);
+    const keeper = () => {
+      try {
+        return JSON.parse(readFileSync(path.join(dataDir, "runtime.json"), "utf8")).sessions[
+          sessionId
+        ]?.keeper;
+      } catch {
+        return undefined;
+      }
+    };
+    const bash = {
+      hook_event_name: "PreToolUse",
+      tool_name: "Bash",
+      tool_input: { command: "ls" },
+    };
+    await hook(bash);
+    await waitFor(() => keeper()?.state?.kind === state, 15_000, "the refusal");
 
-  const held = await hook({
-    hook_event_name: "PreToolUse",
-    tool_name: "Write",
-    tool_input: { file_path: "/workspace/secrets/a.txt", content: "hi" },
-  });
-  await hook(bash);
-  await new Promise((resolve) => setTimeout(resolve, 1_500));
+    const held = await hook({
+      hook_event_name: "PreToolUse",
+      tool_name: "Write",
+      tool_input: { file_path: "/workspace/secrets/a.txt", content: "hi" },
+    });
+    await hook(bash);
+    await new Promise((resolve) => setTimeout(resolve, 1_500));
 
-  assert.equal(decisionOf(held), "deny", JSON.stringify(held));
-  assert.match(reasonOf(held), /too large\. Register a new plan with register_intent_plan/);
-  assert.equal(routed(backend, "POST /v1/tokens").length, 1);
-});
+    assert.equal(decisionOf(held), "deny", JSON.stringify(held));
+    assert.match(reasonOf(held), why);
+    assert.equal(routed(backend, "POST /v1/tokens").length, 1);
+  });
+}

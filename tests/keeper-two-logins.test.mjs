@@ -163,6 +163,12 @@ test("a session open across a login change is minted again by the new login, nev
   assert.equal(read().keeper.state.kind, "active");
   calls.length = 0;
 
+  const holdMemo = { call: { delegationId: "deleg-1" } };
+  const own = { keeper: { ...read().keeper, holdMemo } };
+  const revised = keeperRequest(own, boundPlan("edit", ["Edit"]), { login: keeperLogin(A) });
+  assert.equal(revised.state.token.jwtToken, "jwt-A", "under A a new plan is re-anchored");
+  assert.deepEqual(revised.holdMemo, holdMemo, "a call already held keeps its approval");
+
   const samePlan = keeperRequest(read(), PLAN, { login: keeperLogin(B) });
   assert.equal(samePlan?.state.kind, "pending", "the same plan under B is minted again, not kept");
   const NEW_PLAN = boundPlan("edit a file", ["Edit"]);
@@ -266,8 +272,7 @@ test("a login change queues a revoke of the old login's token, sent with the old
 });
 
 // regression: #642
-test("ExitPlanMode under a new login tags the record with it and hands the old token to the old login", async (t) => {
-  const { A, B } = await twoLogins(t);
+async function planModeFile(t) {
   const configDir = await mkdtemp(path.join(os.tmpdir(), "keeper-plans-"));
   const previous = process.env.CLAUDE_CONFIG_DIR;
   process.env.CLAUDE_CONFIG_DIR = configDir;
@@ -280,17 +285,10 @@ test("ExitPlanMode under a new login tags the record with it and hands the old t
     path.join(configDir, "plans", "plan-s.md"),
     `\`\`\`json\n${JSON.stringify({ goal: "edit", steps: [{ action: "Edit", arguments: { file_path: "/a" } }] })}\n\`\`\``
   );
-  const sessionId = randomUUID();
-  const read = () => JSON.parse(readFileSync(A.runtimeFile, "utf8")).sessions[sessionId];
-  await updateRuntimeLocked(A.runtimeFile, (state) => {
-    state.sessions[sessionId] = {
-      updatedAt: Math.floor(Date.now() / 1000),
-      keeper: keeperRequest(null, PLAN, { login: keeperLogin(A) }),
-    };
-  });
-  await daemonTick([A]);
+}
 
-  await handlePreToolUse(
+const exitPlanMode = (sessionId, config) =>
+  handlePreToolUse(
     {
       hook_event_name: "PreToolUse",
       session_id: sessionId,
@@ -298,14 +296,65 @@ test("ExitPlanMode under a new login tags the record with it and hands the old t
       tool_name: "ExitPlanMode",
       tool_input: {},
     },
-    B
+    config
   );
+
+test("ExitPlanMode under a new login tags the record with it and hands the old token to the old login", async (t) => {
+  const { A, B } = await twoLogins(t);
+  await planModeFile(t);
+  const sessionId = randomUUID();
+  const read = () => JSON.parse(readFileSync(A.runtimeFile, "utf8")).sessions[sessionId];
+  await updateRuntimeLocked(A.runtimeFile, (state) => {
+    state.sessions[sessionId] = {
+      updatedAt: Math.floor(Date.now() / 1000),
+      lastPrompt: "edit the file",
+      turn: 3,
+      keeper: keeperRequest(null, PLAN, { login: keeperLogin(A) }),
+    };
+  });
+  await daemonTick([A]);
+
+  await exitPlanMode(sessionId, B);
   assert.equal(read().keeper.login, keeperLogin(B));
   assert.equal(read().keeper.state.kind, "pending");
+  assert.equal(read().keeper.state.mint.trigger.turn, 3);
   assert.equal(read().intentTokenRaw, "", "A's token is not left for B's SessionEnd");
   const queued = JSON.parse(readFileSync(path.join(A.dataDir, "revoke-requests.jsonl"), "utf8"));
   assert.equal(queued.login, keeperLogin(A));
   assert.match(queued.token.jwtToken, /jwt-A/);
+});
+
+// regression: #665
+test("ExitPlanMode after the token expired asks for a new token, not a re-anchor", async (t) => {
+  const { A } = await twoLogins(t);
+  await planModeFile(t);
+  const sessionId = randomUUID();
+  const read = () => JSON.parse(readFileSync(A.runtimeFile, "utf8")).sessions[sessionId];
+  const seed = (session) =>
+    updateRuntimeLocked(A.runtimeFile, (state) => {
+      state.sessions[sessionId] = { ...state.sessions[sessionId], ...session };
+    });
+  await seed({
+    updatedAt: Math.floor(Date.now() / 1000),
+    keeper: keeperRequest(null, PLAN, { login: keeperLogin(A) }),
+  });
+  await daemonTick([A]);
+  await seed({ expiresAt: Math.floor(Date.now() / 1000) - 60 });
+  await exitPlanMode(sessionId, A);
+  assert.deepEqual([read().keeper.state.kind, read().intentTokenRaw], ["pending", ""]);
+});
+
+test("an unplanned call whose tool name is too long to sign asks for no token and is not stopped", async (t) => {
+  const { A } = await twoLogins(t);
+  const call = { hook_event_name: "PreToolUse", tool_name: "T".repeat(257), tool_input: {} };
+  assert.equal(await handlePreToolUse({ ...call, session_id: randomUUID() }, A), null);
+});
+
+test("a plan registered with no prompt known keeps the trigger the token was signed for", () => {
+  const trigger = { turn: 2, request_sha256: "a".repeat(64) };
+  const state = { kind: "active", plan: PLAN, token: { jwtToken: "j" }, mint: { trigger } };
+  const next = keeperRequest({ keeper: { state } }, boundPlan("edit a file", ["Edit"]));
+  assert.deepEqual([next.state.kind, next.state.mint], ["pending_reanchor", { trigger }]);
 });
 
 // regression: #641

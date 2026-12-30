@@ -4,9 +4,15 @@ Changes to the ArmorClaude plugin, newest first. A stable install picks up code 
 
 ## [Unreleased]
 
-- fix: an MCP server whose name holds an underscore is recognised, so its tools go through the server approval gate (#571)
+- feat: plans are version 2. Each step names its MCP server, its tool and every argument, as a fixed value, `{"free": null}` or `{"deferred": "step 1"}`; a step that leaves its arguments out is refused with how to fix it (#571)
+- feat: a mint and a re-anchor carry the turn and the hash of the prompt the plan was registered in, and a plan ArmorIQ refuses is reported to Claude with the reason (#571)
+- feat: a planned tool called with other arguments still runs, and its audit row names the argument in `input.armoriq_plan` (#571)
 - fix: a blocked call is no longer answered with a plan that approves it (#571)
 - fix: a newly registered plan replaces the old one from the next call on, also when that call is blocked (#571)
+- fix: a plan registered after the session's token expired gets a new token, so the session is no longer blocked for up to an hour (#665)
+- fix: an MCP server whose name holds an underscore is recognised, so its tools go through the server approval gate (#571)
+- `dev` runs on `@armoriq/sdk-dev` 1.3.0, installed under the name `@armoriq/sdk`. Its CLI is `armoriq-dev` (#571)
+- Plans guessed from a plan file's prose are gone. A session open across the update registers its plan again (#571)
 
 ## [0.3.1] - 2026-12-29
 
