@@ -880,6 +880,9 @@ const INERT_TOOLS = new Set([
   "killbash",
 ]);
 
+// Linux refuses a longer single argument (MAX_ARG_STRLEN), so such a command could not run there.
+const MAX_COMMAND_CHARS = 131_072;
+
 async function decidePreToolUse(input, config, ctx = {}) {
   // Record start timestamp BEFORE any deny/early-return so even denied calls
   // have timing data available for PostToolUse/PostToolUseFailure.
@@ -956,6 +959,12 @@ async function decidePreToolUse(input, config, ctx = {}) {
   }
   if (norm === "bash") {
     const cmd = typeof toolInput?.command === "string" ? toolInput.command : "";
+    if (cmd.length > MAX_COMMAND_CHARS) {
+      return denyPreTool(
+        "command_too_long",
+        `ArmorClaude: this command is longer than ${MAX_COMMAND_CHARS} characters, so it can't be checked. Write the content to a file with the Write tool, then run a short command on it.`
+      );
+    }
     if (invokesPolicyAdmin(cmd)) {
       return denyPreTool(
         "policy_admin_command",

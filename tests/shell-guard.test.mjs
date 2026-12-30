@@ -172,6 +172,11 @@ for (const [what, command] of [
   });
 }
 
+test("a command too long to check is denied, one at the limit is checked", async () => {
+  assert.equal(await decision("x".repeat(131_073)), "deny");
+  assert.equal(await decision("x".repeat(131_072)), "allow");
+});
+
 test("the monitor banner says tool calls are not checked against a plan", async () => {
   const out = await handleSessionStart(
     { hook_event_name: "SessionStart", session_id: "banner" },
