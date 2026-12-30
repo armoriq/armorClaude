@@ -1065,8 +1065,6 @@ async function decidePreToolUse(input, config, ctx = {}) {
     pendingPath = legacyPendingPath;
   }
   if (pending?.plan) {
-    const pendingPolicyState = await loadPolicyState(config.policyFile);
-    const pendingPolicyHash = computePolicyHash(pendingPolicyState.policy);
     // A new plan on an active token is re-anchored by the daemon's keeper (keeperRequest below).
     // A plan from register_intent_plan has no token (the keeper mints), so the session's token
     // stays until the keeper replaces it.
@@ -1075,8 +1073,6 @@ async function decidePreToolUse(input, config, ctx = {}) {
       ...(pinnedKeeper ? { keeper: pinnedKeeper } : {}),
       plan: pending.plan,
       planCaptured: false,
-      policyHash: pendingPolicyHash,
-      intentPolicyCompilerVersion: INTENT_POLICY_COMPILER_VERSION,
     });
     await saveRuntimeState(config.runtimeFile, runtimeState);
     await unlink(pendingPath).catch(() => {});
@@ -1092,14 +1088,6 @@ async function decidePreToolUse(input, config, ctx = {}) {
   const allowAll = isFrictionlessAllowPolicy(policyState.policy);
   const enforceIntent = config.intentRequired && !allowAll;
 
-  // --- Policy evaluation: dispatch based on enforcement engine ---
-  let policyDecision = await evaluateConfiguredPolicy(config, policyState, toolName, toolInput);
-  ctx.v1 = policyDecision;
-  const requiresUserApproval = policyDecisionRequiresApproval(policyDecision);
-  if (!policyDecision.allowed && !requiresUserApproval) {
-    return denyPreTool("policy_denied", policyDecision.reason || "ArmorClaude policy denied");
-  }
-
   // --- Intent token verification ---
   // Reuse the runtimeState loaded above instead of re-reading from disk.
   const session = getSession(runtimeState, sessionId) || {};
@@ -1114,9 +1102,39 @@ async function decidePreToolUse(input, config, ctx = {}) {
     upsertSession(runtimeState, sessionId, session);
     forceMint = true;
   }
-  let billingNotice = "";
-
   const localPlan = session.plan;
+  const asksForToken = config.apiKey && !(allowAll && session.intentRequestFailed);
+  const askForToken = (plan) => {
+    const keeper = keeperRequest(session, plan, {
+      policy: policyState.policy,
+      policyHash: currentPolicyHash,
+      force: forceMint,
+      login: keeperLogin(config),
+    });
+    if (!keeper) return false;
+    upsertSession(runtimeState, sessionId, {
+      keeper,
+      policyHash: currentPolicyHash,
+      intentPolicyCompilerVersion: INTENT_POLICY_COMPILER_VERSION,
+      ...(localPlan ? {} : { plan, planCaptured: true }),
+    });
+    return true;
+  };
+  // Asked for before anything can block the call. The keeper writes the plan it works on back into
+  // the session, so until it has the new plan it would put the replaced one back.
+  if (localPlan && asksForToken && askForToken(localPlan)) {
+    await saveRuntimeState(config.runtimeFile, runtimeState);
+  }
+
+  // --- Policy evaluation: dispatch based on enforcement engine ---
+  let policyDecision = await evaluateConfiguredPolicy(config, policyState, toolName, toolInput);
+  ctx.v1 = policyDecision;
+  const requiresUserApproval = policyDecisionRequiresApproval(policyDecision);
+  if (!policyDecision.allowed && !requiresUserApproval) {
+    return denyPreTool("policy_denied", policyDecision.reason || "ArmorClaude policy denied");
+  }
+
+  let billingNotice = "";
   const denyIntent = shouldDeny(config) && !allowAll;
   if (!localPlan && denyIntent && enforceIntent) {
     return denyForPlan(
@@ -1131,25 +1149,12 @@ async function decidePreToolUse(input, config, ctx = {}) {
   // With no token yet, the daemon's keeper mints one for the session's plan; this call decides on
   // that plan and never waits for the mint. A session with no plan (Monitor, capture) gets a
   // one-step plan of this call.
-  if (config.apiKey && !(allowAll && session.intentRequestFailed)) {
+  if (asksForToken) {
     const plan =
       localPlan ??
       planFromCall({ toolName, toolInput, prompt: session.lastPrompt, mcpName: config.mcpName });
-    const keeper = keeperRequest(session, plan, {
-      policy: policyState.policy,
-      policyHash: currentPolicyHash,
-      force: forceMint,
-      login: keeperLogin(config),
-    });
-    if (keeper) {
-      upsertSession(runtimeState, sessionId, {
-        keeper,
-        policyHash: currentPolicyHash,
-        intentPolicyCompilerVersion: INTENT_POLICY_COMPILER_VERSION,
-        ...(localPlan ? {} : { plan, planCaptured: true }),
-      });
-    }
-    if (!keeper && revokedFor(session, plan)) {
+    if (!localPlan) askForToken(plan);
+    if (revokedFor(session, plan)) {
       const deny = denyOrAllow(
         config,
         "intent_token_revoked",

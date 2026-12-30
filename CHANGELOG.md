@@ -6,6 +6,7 @@ Changes to the ArmorClaude plugin, newest first. A stable install picks up code 
 
 - fix: an MCP server whose name holds an underscore is recognised, so its tools go through the server approval gate (#571)
 - fix: a blocked call is no longer answered with a plan that approves it (#571)
+- fix: a newly registered plan replaces the old one from the next call on, also when that call is blocked (#571)
 
 ## [0.3.1] - 2026-12-29
 
