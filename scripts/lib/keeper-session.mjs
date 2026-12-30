@@ -55,7 +55,8 @@ export function keeperRequest(session, plan, { trigger, force = false, login } =
   const current = session?.keeper;
   const state = current?.state;
   // A record another login minted is that login's token: never kept, never re-anchored under this key.
-  const fresh = force || Boolean(login && current?.login && current.login !== login);
+  const otherLogin = Boolean(login && current?.login && current.login !== login);
+  const fresh = force || otherLogin;
   if (revokedFor(session, plan)) return null;
   const refused = state?.kind === "too_large" || state?.kind === "plan_refused";
   if (
@@ -70,16 +71,19 @@ export function keeperRequest(session, plan, { trigger, force = false, login } =
     lastActivityAt: Date.now(),
     ...(login ? { login } : {}),
   };
+  // The rest of the record stays: the mints of the last hour count, and a call already held keeps the
+  // approval it was filed under. That approval names the token, so it ends with a revoke.
+  const { holdMemo, ...kept } = otherLogin ? {} : (current ?? {});
+  const same = { ...kept, ...(state?.kind !== "revoked" && holdMemo && { holdMemo }), ...record };
   if (!fresh && (state?.kind === "active" || state?.kind === "pending_reanchor")) {
-    // The rest of the record stays: a call already held keeps the approval it was filed under.
-    return {
-      ...current,
-      ...record,
-      state: plugin().toPendingReanchor({ ...state, ...(mint && { mint }) }, plan),
-    };
+    const next = plugin().toPendingReanchor({ ...state, ...(mint && { mint }) }, plan);
+    // The policy check on the token is the replaced plan's.
+    const samePlan = plugin().planHashOf(state.plan) === planHash;
+    const token = samePlan ? next.token : { ...next.token, planCheck: undefined };
+    return { ...same, state: { ...next, token } };
   }
   return {
-    ...record,
+    ...same,
     state: {
       kind: "pending",
       plan,

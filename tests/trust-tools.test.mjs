@@ -262,6 +262,23 @@ test("a policy change asks again for a refused plan, and the next call does not 
   assert.equal(await s.hook(bash), null);
 });
 
+// regression: #433
+test("a session that only reads after registering gets its token and its audit rows", async (t) => {
+  const s = await trustSession(t, {});
+  await savePolicyState(path.join(s.dataDir, "policy.json"), {
+    version: 1,
+    policy: forbid("Glob"),
+  });
+  const read = { tool_name: "Read", tool_input: { file_path: "/a" } };
+  await s.callTool("register_intent_plan", {
+    goal: "read",
+    steps: [{ action: "Read", arguments: read.tool_input }],
+  });
+  assert.equal(await s.hook({ hook_event_name: "PreToolUse", ...read }), null);
+  await s.tokenReady();
+  assert.equal(s.record().plan.steps[0].tool, "Read");
+});
+
 // regression: #665
 test("a plan registered after the token expired gets a new token and runs", async (t) => {
   const s = await trustSession(t, {});

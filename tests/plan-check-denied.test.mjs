@@ -151,7 +151,7 @@ const READ_DENIED = check(
   ["Read: block:no-reads#0", "WebFetch: block:no-fetch#0"]
 );
 
-test("in enforce mode a Read or WebFetch the minted plan's check denies is denied, until a new plan waits (#394)", async (t) => {
+test("in enforce mode a Read or WebFetch the minted plan's check denies is denied, until another plan is registered (#394)", async (t) => {
   const backend = await startBackend({
     "POST /v1/tokens": () => {
       const [status, body] = csrgToken(randomUUID());
@@ -162,10 +162,10 @@ test("in enforce mode a Read or WebFetch the minted plan's check denies is denie
   await savePolicyState(path.join(dataDir, "policy.json"), { version: 1, policy: POLICY });
   const pre = (tool_name, tool_input) =>
     hook({ hook_event_name: "PreToolUse", tool_name, tool_input });
-  const register = () =>
+  const register = (plan = PLAN) =>
     writeFile(
       path.join(dataDir, `pending-plan.${sessionId}.json`),
-      JSON.stringify({ sessionId, plan: PLAN })
+      JSON.stringify({ sessionId, plan })
     );
   await register();
   await pre("Edit", { file_path: "/tmp/a.txt" });
@@ -177,7 +177,10 @@ test("in enforce mode a Read or WebFetch the minted plan's check denies is denie
   assert.match(reasonOf(fetch), /plan check denied WebFetch/);
   assert.equal(denied(await pre("Glob", { pattern: "*" })), false);
   await register();
-  assert.equal(denied(await pre("Read", { file_path: "/tmp/a.txt" })), false);
+  assert.equal(denied(await pre("Read", { file_path: "/tmp/a.txt" })), true, "the same plan");
+  await register({ ...PLAN, goal: "another plan" });
+  for (const call of ["first", "second"])
+    assert.equal(denied(await pre("Read", { file_path: "/tmp/a.txt" })), false, call);
 });
 
 test("a read-only tool the plan check does not name still runs (#394)", async (t) => {

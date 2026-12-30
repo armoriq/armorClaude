@@ -4,6 +4,7 @@ import { randomUUID } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { writeFile } from "node:fs/promises";
 import path from "node:path";
+import { fitAuditRow } from "../scripts/lib/audit-wal.mjs";
 import { boundPlan, startBackend, startHookSession, waitFor } from "./helpers/hook-session.mjs";
 
 const WAL_LINE_CAP = 4000;
@@ -135,14 +136,56 @@ test("a call that uses the plugin's own field names, or a long argument name, st
   assert.equal(long.input.armoriq_plan.reason, "argument_not_in_plan");
 });
 
+// regression: #307
+test("a failed call with a long error leaves its row, with the error cut", async (t) => {
+  const { backend, hook } = await startSession(t);
+  const call = { tool_name: "Bash", tool_input: { command: "make" } };
+  await hook({ hook_event_name: "PostToolUseFailure", ...call, error: "é".repeat(10_000) });
+  await waitFor(() => backend.auditRows.length === 1, 15_000, "the failed row at the backend");
+  const [row] = backend.auditRows;
+  assert.match(row.error_message, /^é{1000,} \[cut, 20000 bytes\]$/);
+  assert.deepEqual([row.status, row.input.command], ["failed", "make"]);
+});
+
+test("a long reason from Monitor is cut by its bytes", () => {
+  const row = fitAuditRow({
+    tool: "Bash",
+    input: { a: "x".repeat(900) },
+    would_be_reason: "é".repeat(1000),
+    error_message: "é".repeat(800),
+  });
+  assert.ok(Buffer.byteLength(JSON.stringify(row)) <= WAL_LINE_CAP);
+  assert.match(row.would_be_reason, / \[cut, 2000 bytes\]$/);
+});
+
+test("a call's own argument is never taken for the plugin's record, and the record survives a cut", async (t) => {
+  const { backend, hook } = await startSession(t);
+  const post = (tool_input) =>
+    hook({ hook_event_name: "PostToolUse", tool_name: "Bash", tool_input, tool_response: {} });
+  const odd = "\u0001".repeat(200);
+  await post({ armoriq_plan: "mine", "arg:armoriq_policy": "mine" });
+  await post({ [odd]: "x", big: "x".repeat(9000), more: "x".repeat(9000) });
+  await waitFor(() => backend.auditRows.length === 2, 15_000, "two audit rows at the backend");
+  const [own, cut] = backend.auditRows;
+  assert.deepEqual(
+    [own.input["arg:armoriq_plan"], own.input["arg:arg:armoriq_policy"]],
+    ["mine", "mine"]
+  );
+  assert.equal(own.input.armoriq_plan.reason, "argument_not_in_plan");
+  assert.deepEqual(
+    [cut.input.truncated, cut.input.armoriq_plan.argument],
+    [true, odd.slice(0, 128)]
+  );
+});
+
 test("a row that cannot fit the WAL cap is logged to daemon.log instead of vanishing (#295)", async (t) => {
   const { backend, dataDir, hook } = await startSession(t);
 
   await hook({
-    hook_event_name: "PostToolUseFailure",
-    tool_name: "Bash",
-    tool_input: { command: "make" },
-    error: "e".repeat(10_000),
+    hook_event_name: "PostToolUse",
+    tool_name: `mcp__a__${"b".repeat(4000)}`,
+    tool_input: {},
+    tool_response: {},
   });
   await hook({
     hook_event_name: "PostToolUse",
@@ -154,5 +197,8 @@ test("a row that cannot fit the WAL cap is logged to daemon.log instead of vanis
   await waitFor(() => backend.auditRows.length === 1, 15_000, "the Read row at the backend");
   assert.equal(backend.auditRows[0].tool, "Read");
   const log = readFileSync(path.join(dataDir, "daemon.log"), "utf8");
-  assert.match(log, /audit row rejected: Bash row is \d+ bytes after truncation, cap is 4000/);
+  assert.match(
+    log,
+    /audit row rejected: mcp__a__b+ row is \d+ bytes after truncation, cap is 4000/
+  );
 });

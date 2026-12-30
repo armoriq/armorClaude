@@ -27,5 +27,5 @@ export function findPlanStepIndices(plan, call) {
 /** Which planned argument the call does not meet, by name and never by value; null when it passes. */
 export function planFaultOf(plan, call) {
   const { reason, step, argument } = plugin().checkPlannedCall(plan, call);
-  return argument === undefined ? null : { reason, step, argument: argument.slice(0, 256) };
+  return argument === undefined ? null : { reason, step, argument: argument.slice(0, 128) };
 }

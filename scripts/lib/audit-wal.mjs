@@ -31,36 +31,41 @@ export const LOGIN_TAG = /^[0-9a-f]{16}$/;
 
 const rowBytes = (row) => Buffer.byteLength(JSON.stringify(row), "utf8");
 
-// What the plugin adds to a row's input; it stays readable when the input is cut down. A larger value
-// under the same name is the call's own data and is cut like the rest.
-const ADDED_KEYS = ["armoriq_policy", "armoriq_plan"];
-const MAX_ADDED_BYTES = 1000;
+const fieldBytes = (row, field) => Buffer.byteLength(JSON.stringify(row[field] ?? null), "utf8");
+
+// What a field that is too long becomes. The plugin's own records on the input stay whole.
+const CUT = {
+  input: ({ armoriq_policy, armoriq_plan }, originalBytes, preview) => ({
+    truncated: true,
+    originalBytes,
+    preview,
+    ...(armoriq_policy && { armoriq_policy }),
+    ...(armoriq_plan && { armoriq_plan }),
+  }),
+  output: (_output, originalBytes, preview) => ({ truncated: true, originalBytes, preview }),
+  error_message: (_text, originalBytes, preview) => `${preview} [cut, ${originalBytes} bytes]`,
+  would_be_reason: (_text, originalBytes, preview) => `${preview} [cut, ${originalBytes} bytes]`,
+};
 
 function truncateField(row, field) {
-  const added = Object.fromEntries(
-    ADDED_KEYS.filter(
-      (key) =>
-        field === "input" && row.input?.[key] && fieldBytes(row.input, key) <= MAX_ADDED_BYTES
-    ).map((key) => [key, row.input[key]])
-  );
-  const json = JSON.stringify(row[field]);
-  const originalBytes = Buffer.byteLength(json, "utf8");
-  let keep = json.length;
+  const value = row[field];
+  const text = typeof value === "string" ? value : JSON.stringify(value);
+  const originalBytes = Buffer.byteLength(text, "utf8");
+  let keep = text.length;
   for (;;) {
-    const next = {
-      ...row,
-      [field]: { truncated: true, originalBytes, preview: json.slice(0, keep), ...added },
-    };
+    const preview = text.slice(0, keep);
+    const next = { ...row, [field]: CUT[field](value, originalBytes, preview) };
     const excess = rowBytes(next) - ROW_BUDGET_BYTES;
     if (excess <= 0 || keep === 0) return next;
-    keep = Math.max(0, keep - excess);
+    const bytesPerCharacter = Buffer.byteLength(JSON.stringify(preview), "utf8") / keep;
+    keep = Math.max(0, keep - Math.ceil(excess / bytesPerCharacter));
   }
 }
 
-const fieldBytes = (row, field) => Buffer.byteLength(JSON.stringify(row[field] ?? null), "utf8");
-
 export function fitAuditRow(row) {
-  const largestFirst = ["input", "output"].sort((a, b) => fieldBytes(row, b) - fieldBytes(row, a));
+  const largestFirst = Object.keys(CUT)
+    .filter((field) => row[field] != null)
+    .sort((a, b) => fieldBytes(row, b) - fieldBytes(row, a));
   let fitted = row;
   for (const field of largestFirst) {
     if (rowBytes(fitted) <= ROW_BUDGET_BYTES) return fitted;

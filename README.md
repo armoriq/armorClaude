@@ -14,7 +14,7 @@ Tool Call ──► PreToolUse hook ──► Policy check ──► Intent veri
 Tool Result ──► PostToolUse hook ──► Audit log sent to IAP
 ```
 
-1. **Before the agent acts**: Intercepts prompts, captures a structured plan (from Claude's built-in plan mode or an LLM fallback call), and sends it to ArmorIQ IAP for a signed intent token.
+1. **Before the agent acts**: Intercepts prompts, has Claude register a structured plan, and sends it to ArmorIQ IAP for a signed intent token.
 2. **On every tool call**: Checks the tool against the approved plan, verifies the token hasn't expired, evaluates local policy rules (allow/deny by tool name, data classification like PCI/PII), and optionally verifies CSRG cryptographic proofs. Blocks execution if any check fails.
 3. **After tool execution**: Sends audit logs to ArmorIQ IAP for compliance tracking.
 4. **Fail-closed**: If planning fails, identity is missing, or the token is invalid — all tool calls are blocked by default.
@@ -216,7 +216,7 @@ Whether calls are blocked comes from your login and the workspace mode above, no
 |-------|---------|---------|
 | `SessionStart` | Initialize session, prune stale sessions | Lifecycle setup |
 | `UserPromptSubmit` | Policy commands, intent capture, LLM planning | Pre-processing |
-| `PreToolUse` | Policy check, intent verification, CSRG proofs, ExitPlanMode capture | **Enforcement** |
+| `PreToolUse` | Policy check, intent verification, CSRG proofs | **Enforcement** |
 | `PostToolUse` | Audit logging (success) | Compliance |
 | `PostToolUseFailure` | Audit logging (failure) | Compliance |
 | `Stop` | Token expiry check | Turn cleanup |
@@ -224,12 +224,6 @@ Whether calls are blocked comes from your login and the workspace mode above, no
 
 ## Plan Generation
 
-ArmorClaude supports two plan generation strategies:
-
-### 1. Claude's Built-in Plan Mode (primary)
-When Claude operates in plan mode, it writes a plan file and calls `ExitPlanMode`. ArmorClaude intercepts `ExitPlanMode` via the `PreToolUse` hook, reads the plan's JSON block, and sends it to ArmorIQ for intent token generation. A plan file with no valid JSON plan registers nothing.
-
-### 2. MCP Tool (when plan mode is off)
 A directive injected via `UserPromptSubmit` instructs Claude to call `register_intent_plan` as its first tool call. Claude produces the plan as the tool's arguments, using its own LLM in the same turn, with no separate API key or extra LLM call. ArmorIQ signs it in the background.
 
 ### What a step states
