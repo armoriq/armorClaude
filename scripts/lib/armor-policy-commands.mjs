@@ -7,6 +7,7 @@ import { saveOrgMode } from "./org-mode.mjs";
 import { loadPolicyState, savePolicyState } from "./policy.mjs";
 import { canonicalPolicyHash, normalizePolicyIr, validatePolicyIr } from "./policy-ir.mjs";
 import { getTemplate, getTemplateNames } from "./policy-templates.mjs";
+import { SYNC_AGENT, SYNC_POLICY_NAME } from "./policy-v2-source.mjs";
 import { mergePolicies } from "./policy-merge.mjs";
 import { listProfiles, loadProfile, saveProfile, deleteProfile } from "./policy-profiles.mjs";
 import { listMcpServers, setMcpServerStatus } from "./tool-registry.mjs";
@@ -15,11 +16,28 @@ import {
   pushProfile as pushProfileToBackend,
   pullProfiles as pullProfilesFromBackend,
   syncPolicy as syncPolicyToBackend,
+  syncAgentPolicy,
 } from "./backend-client.mjs";
 
 const PENDING_FILE = "policy-pending.json";
 const DRAFTS_FILE = "policy-drafts.json";
 const PROPOSAL_TTL_MS = 30 * 60 * 1000;
+const AGENT_POLICY_STATUS = {
+  active: "It is Enforcing.",
+  shadow: "It is Watching: a workspace admin turns it to Enforcing there.",
+  off: "It is off: a workspace admin turns it on there.",
+};
+
+function agentPolicySaved(version, data) {
+  const name = data?.name || SYNC_POLICY_NAME;
+  const head =
+    data?.changed === false
+      ? `Policy v${version} already matches '${name}' on the ${SYNC_AGENT} agent, so nothing changed.`
+      : `Policy v${version} saved as '${name}' on the ${SYNC_AGENT} agent.`;
+  const status = AGENT_POLICY_STATUS[data?.status ?? "shadow"] ?? AGENT_POLICY_STATUS.off;
+  return `${head} Find it in the Tools console under Policies. ${status}`;
+}
+
 const PROPOSAL_REACH =
   "It does not apply to teammates or other machines, and it does not appear on the Policies page of the Tools console.";
 // Must reject "/" and ".": the name becomes a file path, so "../foo" would escape the profiles directory.
@@ -2508,8 +2526,9 @@ export async function handleArmorPolicyCommand(prompt, config) {
       if (!config.apiKey)
         return `Sync needs a sign-in. Run: ${loginCommand(config.backendEndpoint)}`;
       const state = await loadPolicyState(config.policyFile);
-      const result = await syncPolicyToBackend(config, state);
+      const result = await syncAgentPolicy(config, state);
       if (!result.ok) return `Sync failed: ${result.reason || `HTTP ${result.status}`}`;
+      if (result.written) return agentPolicySaved(state.version, result.data);
       return `Policy v${state.version} sent to your workspace as a pending proposal. It is enforced on this machine only. ${PROPOSAL_REACH}`;
     }
 

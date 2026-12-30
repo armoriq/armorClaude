@@ -8,6 +8,7 @@ import { pushProfile, pullProfiles, syncPolicy } from "../scripts/lib/backend-cl
 import { handleArmorPolicyCommand } from "../scripts/lib/armor-policy-commands.mjs";
 import { savePolicyState } from "../scripts/lib/policy.mjs";
 import { saveProfile, loadProfile } from "../scripts/lib/policy-profiles.mjs";
+import { plugin } from "../scripts/lib/edge.mjs";
 
 function buildConfig(tmpDir, overrides = {}) {
   return {
@@ -238,6 +239,107 @@ test("/armor policy sync with apiKey sends to backend", async () => {
       out,
       "Policy v1 sent to your workspace as a pending proposal. It is enforced on this machine only. It does not apply to teammates or other machines, and it does not appear on the Policies page of the Tools console."
     );
+  } finally {
+    server.close();
+  }
+});
+
+async function withAgentPolicyRoute(run) {
+  const { ROUTES } = plugin();
+  ROUTES.policyAgentWrite = { edge: "login", method: "PUT", path: "/policies/agent-policy" };
+  try {
+    await run();
+  } finally {
+    delete ROUTES.policyAgentWrite;
+  }
+}
+
+async function syncConfig(url) {
+  const tmp = await mkdtemp(path.join(os.tmpdir(), "backend-test-"));
+  const config = buildConfig(tmp, { apiKey: "test-key", backendEndpoint: url, proxyEndpoint: url });
+  await seedPolicy(config, [{ id: "p1", action: "deny", tool: "Bash" }]);
+  return config;
+}
+
+test("/armor policy sync saves the v2 agent policy and a repeat sync changes nothing", async () => {
+  const hits = [];
+  let stored = null;
+  const { server, url } = await startMockServer((req, res) => {
+    let body = "";
+    req.on("data", (c) => (body += c));
+    req.on("end", () => {
+      hits.push(`${req.method} ${req.url}`);
+      const { yaml } = JSON.parse(body);
+      const changed = yaml !== stored;
+      stored = yaml;
+      res.writeHead(200, { "Content-Type": "application/json" });
+      res.end(
+        JSON.stringify({ policyId: "p-1", name: "armorclaude-sync", status: "shadow", changed })
+      );
+    });
+  });
+  try {
+    await withAgentPolicyRoute(async () => {
+      const config = await syncConfig(url);
+      const first = await handleArmorPolicyCommand("/armor policy sync", config);
+      const second = await handleArmorPolicyCommand("/armor policy sync", config);
+      assert.equal(
+        first,
+        "Policy v1 saved as 'armorclaude-sync' on the claude-code agent. Find it in the Tools console under Policies. It is Watching: a workspace admin turns it to Enforcing there."
+      );
+      assert.equal(
+        second,
+        "Policy v1 already matches 'armorclaude-sync' on the claude-code agent, so nothing changed. Find it in the Tools console under Policies. It is Watching: a workspace admin turns it to Enforcing there."
+      );
+    });
+    assert.deepEqual(hits, ["PUT /policies/agent-policy", "PUT /policies/agent-policy"]);
+    assert.equal(
+      stored,
+      [
+        "apiVersion: armor.io/v2",
+        "kind: Policy",
+        "metadata:",
+        "  name: armorclaude-sync",
+        "target:",
+        "  agent: claude-code",
+        "spec:",
+        "  tools:",
+        "    default: allow",
+        "    rules:",
+        "      Bash: block",
+        "  expiresAt: never",
+        "",
+      ].join("\n")
+    );
+  } finally {
+    server.close();
+  }
+});
+
+test("/armor policy sync falls back to a proposal when the key may not write policies", async () => {
+  const hits = [];
+  const { server, url } = await startMockServer((req, res) => {
+    req.resume();
+    req.on("end", () => {
+      hits.push(`${req.method} ${req.url}`);
+      const refused = req.url === "/policies/agent-policy";
+      res.writeHead(refused ? 403 : 200, { "Content-Type": "application/json" });
+      res.end(JSON.stringify(refused ? { reason: "policies:full required" } : { ok: true }));
+    });
+  });
+  try {
+    await withAgentPolicyRoute(async () => {
+      const out = await handleArmorPolicyCommand("/armor policy sync", await syncConfig(url));
+      assert.equal(
+        out,
+        "Policy v1 sent to your workspace as a pending proposal. It is enforced on this machine only. It does not apply to teammates or other machines, and it does not appear on the Policies page of the Tools console."
+      );
+    });
+    assert.deepEqual(hits, [
+      "PUT /policies/agent-policy",
+      "PUT /v1/policy/profiles/draft",
+      "POST /v1/policy/profiles/propose",
+    ]);
   } finally {
     server.close();
   }
