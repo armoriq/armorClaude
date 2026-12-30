@@ -303,6 +303,33 @@ test("a plan registered after the token expired gets a new token and runs", asyn
   assert.notEqual(s.record().intentTokenRaw, expired.intentTokenRaw);
 });
 
+test("a session whose token expired hours ago keeps its plan and its turn count, and still has to register", async (t) => {
+  const s = await trustSession(t, {});
+  await savePolicyState(path.join(s.dataDir, "policy.json"), {
+    version: 1,
+    policy: forbid("Glob"),
+  });
+  await s.callTool("register_intent_plan", LS_PLAN);
+  await s.hook(bash);
+  await s.tokenReady();
+  const file = path.join(s.dataDir, "runtime.json");
+  const runtime = JSON.parse(readFileSync(file, "utf8"));
+  const hoursAgo = Math.floor(Date.now() / 1000) - 7200;
+  Object.assign(runtime.sessions[s.sessionId], {
+    expiresAt: hoursAgo,
+    updatedAt: hoursAgo,
+    turn: 4,
+  });
+  writeFileSync(file, JSON.stringify(runtime));
+
+  await s.hook({ hook_event_name: "UserPromptSubmit", prompt: "go on" });
+  const { turn, intentTokenRaw, keeper, plan } = s.record();
+  assert.deepEqual([turn, intentTokenRaw, keeper], [5, "", undefined]);
+  assert.equal(plan.steps[0].tool, "Bash");
+  const refused = await s.hook(bash);
+  assert.match(refused?.hookSpecificOutput?.permissionDecisionReason, /intent token expired/);
+});
+
 const trustAnswer = (body) =>
   body.newPlan ? csrgReanchor(body) : [200, { trustId: randomUUID(), delta: "d" }];
 

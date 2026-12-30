@@ -14,6 +14,7 @@ Changes to the ArmorClaude plugin, newest first. A stable install picks up code 
 - fix: a failed call with a long error leaves its audit row, with the error cut; text that is not plain ASCII keeps its preview when a row is cut (#307)
 - fix: a session that only reads after registering a plan gets its token and its audit rows, and in Enforce a call that ends before the token arrives leaves a row too (#433)
 - fix: a policy change no longer resets the hourly mint limit or files a second approval for a held call (#663)
+- fix: a session whose token expired more than an hour ago keeps its plan and its turn count
 - fix: the policy check of a replaced plan no longer blocks calls of the new one
 - a call's own argument named `armoriq_plan` or `armoriq_policy` is kept in its audit row as `arg:armoriq_plan` or `arg:armoriq_policy`, so it is never taken for ArmorClaude's record
 - the plan capture on leaving plan mode is gone; it never found the plan file (#664)
