@@ -162,6 +162,48 @@ test("handlePreToolUse denies when policy blocks tool", async () => {
   assert.equal(output?.hookSpecificOutput?.permissionDecision, "deny");
 });
 
+// regression: armoriq/conmap-auto#3748
+test("a local rule reads the whole command", async () => {
+  const config = buildConfig(await mkdtemp(path.join(os.tmpdir(), "armorclaude-test-")));
+  const { writeFile } = await import("node:fs/promises");
+  await writeFile(
+    config.policyFile,
+    JSON.stringify({
+      version: 1,
+      updatedAt: new Date().toISOString(),
+      updatedBy: "test",
+      policy: {
+        schemaVersion: "armor.policy.v1",
+        defaults: { decision: "allow" },
+        statements: [
+          {
+            id: "no-ssh",
+            effect: "forbid",
+            principal: { type: "any" },
+            action: { type: "tool", eq: "Bash" },
+            resource: { type: "any" },
+            conditions: [{ field: "file.path", op: "starts_with", value: "/home/u/.ssh/" }],
+          },
+        ],
+      },
+      history: [],
+    }),
+    "utf8"
+  );
+  const reason = async (command) => {
+    const input = {
+      hook_event_name: "PreToolUse",
+      session_id: "session-long",
+      tool_name: "Bash",
+      tool_input: { command },
+    };
+    const output = await handlePreToolUse(input, config);
+    return output?.hookSpecificOutput?.permissionDecisionReason ?? "";
+  };
+  assert.match(await reason(`echo ${"x".repeat(2100)}; cat /home/u/.ssh/id_rsa`), /no-ssh/);
+  assert.doesNotMatch(await reason("cat /home/u/notes.txt"), /no-ssh/);
+});
+
 test("handlePreToolUse asks with Claude Code native UI when policy requires approval", async () => {
   const tmp = await mkdtemp(path.join(os.tmpdir(), "armorclaude-test-"));
   const config = buildConfig(tmp);

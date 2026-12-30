@@ -1,4 +1,10 @@
-import { normalizeToolName, nowEpochSeconds, redactSecrets, sanitizeParams } from "./common.mjs";
+import {
+  isPlainObject,
+  normalizeToolName,
+  nowEpochSeconds,
+  redactSecrets,
+  sanitizeParams,
+} from "./common.mjs";
 import {
   DECISION_CODE,
   addPromptContext,
@@ -874,6 +880,9 @@ const INERT_TOOLS = new Set([
   "killbash",
 ]);
 
+// Linux refuses a longer single argument (MAX_ARG_STRLEN), so such a command could not run there.
+const MAX_COMMAND_CHARS = 131_072;
+
 async function decidePreToolUse(input, config, ctx = {}) {
   // Record start timestamp BEFORE any deny/early-return so even denied calls
   // have timing data available for PostToolUse/PostToolUseFailure.
@@ -881,7 +890,7 @@ async function decidePreToolUse(input, config, ctx = {}) {
 
   const sessionId = typeof input.session_id === "string" ? input.session_id : "";
   const toolName = typeof input.tool_name === "string" ? input.tool_name : "";
-  const toolInput = sanitizeParams(input.tool_input, config.sanitize);
+  const toolInput = isPlainObject(input.tool_input) ? input.tool_input : {};
   if (!toolName) {
     // Missing tool_name on a PreToolUse event means the payload shape is
     // unexpected. Fail-closed in enforce mode instead of silently allowing.
@@ -950,6 +959,12 @@ async function decidePreToolUse(input, config, ctx = {}) {
   }
   if (norm === "bash") {
     const cmd = typeof toolInput?.command === "string" ? toolInput.command : "";
+    if (cmd.length > MAX_COMMAND_CHARS) {
+      return denyPreTool(
+        "command_too_long",
+        `ArmorClaude: this command is longer than ${MAX_COMMAND_CHARS} characters, so it can't be checked. Write the content to a file with the Write tool, then run a short command on it.`
+      );
+    }
     if (invokesPolicyAdmin(cmd)) {
       return denyPreTool(
         "policy_admin_command",

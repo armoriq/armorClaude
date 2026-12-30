@@ -29,8 +29,17 @@ const INTERPRETERS = new Set([
   "perl",
   "ruby",
 ]);
-const TOKEN =
-  /[ \t]*(?:(&&|\|\||&>>?|\d*>&(?:\d+|-)|\d*>>?\|?|\d*<<<|\d*<<-?|\d*<&(?:\d+|-)|\d*<>?|[;|&\n(){}])|((?:\$\{[^}]*\}|\$\([^)]*\)|`[^`]*`|"(?:\\.|[^"\\])*"|'[^']*'|\\[^]|[^\s"'`\\;&|<>(){}$]|\$)+))/y;
+const OPERATOR =
+  /&&|\|\||&>>?|\d*>&(?:\d+|-)|\d*>>?\|?|\d*<<<|\d*<<-?|\d*<&(?:\d+|-)|\d*<>?|[;|&\n(){}]/.source;
+const WORD_PART = /`[^`]*`|"(?:\\.|[^"\\])*"|'[^']*'|\\[^]|[^\s"'`\\;&|<>(){}$]|\$/.source;
+const BRACES = /\$\{[^}]*\}/.source;
+const PARENS = /\$\([^)]*\)/.source;
+const tokenPattern = (...expansions) =>
+  new RegExp(`[ \\t]*(?:(${OPERATOR})|((?:${[...expansions, WORD_PART].join("|")})+))`, "y");
+const TOKEN = tokenPattern(BRACES, PARENS);
+const TOKEN_BRACES = tokenPattern(BRACES);
+const TOKEN_PARENS = tokenPattern(PARENS);
+const TOKEN_PLAIN = tokenPattern();
 
 const WRAPPERS = {
   sudo: { withValue: new Set(["-u", "-g", "-C", "-D", "-h", "-p", "-r", "-t", "-U"]) },
@@ -54,12 +63,27 @@ const unquote = (raw) =>
   );
 
 function lex(command) {
-  const text = command.replace(/[ \t]+$/, "");
+  let end = command.length;
+  while (command[end - 1] === " " || command[end - 1] === "\t") end--;
+  const text = command.slice(0, end);
   const tokens = [];
-  TOKEN.lastIndex = 0;
-  while (TOKEN.lastIndex < text.length) {
-    const m = TOKEN.exec(text);
+  const lastBrace = text.lastIndexOf("}");
+  const lastParen = text.lastIndexOf(")");
+  let at = 0;
+  while (at < text.length) {
+    // An expansion with no closer left is never tried: each one would scan to the end, and a hook that times out lets the call run.
+    const pattern =
+      at < lastBrace
+        ? at < lastParen
+          ? TOKEN
+          : TOKEN_BRACES
+        : at < lastParen
+          ? TOKEN_PARENS
+          : TOKEN_PLAIN;
+    pattern.lastIndex = at;
+    const m = pattern.exec(text);
     if (!m) return null;
+    at = pattern.lastIndex;
     tokens.push(m[1] !== undefined ? { op: m[1] } : { word: unquote(m[2]) });
   }
   return tokens;
@@ -215,13 +239,12 @@ export function writesProtectedPath(command, cwd, protectedPaths) {
   };
   const tokens = lex(command);
   if (!tokens) return command.split(/[\s"'=<>]+/).some(mentions);
-  const words = wordsOf(tokens);
+  const mentioned = wordsOf(tokens).some(mentions);
   let base = cwd;
   for (const { argv, redirects } of simpleCommands(tokens)) {
     const { argv: cmd, stdin } = unwrap(argv);
     if (cmd[0] === "cd" || cmd[0] === "pushd") base = changeDir(cmd, base);
-    if (stdin && WRITE_COMMANDS.has(path.basename(cmd[0] ?? "")) && words.some(mentions))
-      return true;
+    if (stdin && mentioned && WRITE_COMMANDS.has(path.basename(cmd[0] ?? ""))) return true;
     if ([...exact(redirects), ...commandTargets(cmd)].some((w) => hits(w, base))) return true;
   }
   return false;
