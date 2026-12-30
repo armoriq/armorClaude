@@ -179,7 +179,10 @@ test("/armor policy profile push with apiKey sends to backend", async () => {
     await saveProfile(config, "my-profile", "test", [{ id: "p1", action: "allow", tool: "*" }]);
     const out = await handleArmorPolicyCommand("/armor policy profile push my-profile", config);
     assert.ok(received, "Backend should have received the request");
-    assert.ok(out.includes("proposal"));
+    assert.equal(
+      out,
+      'Profile "my-profile" sent to your workspace as a pending proposal. It does not apply to teammates or other machines, and it does not appear on the Policies page of the Tools console.'
+    );
   } finally {
     server.close();
   }
@@ -231,7 +234,10 @@ test("/armor policy sync with apiKey sends to backend", async () => {
     await seedPolicy(config, [{ id: "p1", action: "deny", tool: "Bash" }]);
     const out = await handleArmorPolicyCommand("/armor policy sync", config);
     assert.ok(received);
-    assert.ok(out.includes("staged"));
+    assert.equal(
+      out,
+      "Policy v1 sent to your workspace as a pending proposal. It is enforced on this machine only. It does not apply to teammates or other machines, and it does not appear on the Policies page of the Tools console."
+    );
   } finally {
     server.close();
   }

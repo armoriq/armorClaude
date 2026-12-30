@@ -20,6 +20,8 @@ import {
 const PENDING_FILE = "policy-pending.json";
 const DRAFTS_FILE = "policy-drafts.json";
 const PROPOSAL_TTL_MS = 30 * 60 * 1000;
+const PROPOSAL_REACH =
+  "It does not apply to teammates or other machines, and it does not appear on the Policies page of the Tools console.";
 // Must reject "/" and ".": the name becomes a file path, so "../foo" would escape the profiles directory.
 const SAFE_PROFILE_NAME = /^[a-z0-9][a-z0-9-]*$/;
 const KNOWN_CLAUDE_TOOLS = new Set([
@@ -2359,9 +2361,9 @@ export async function handleArmorPolicyCommand(prompt, config) {
       if (config.apiKey && config.backendEndpoint) {
         syncPolicyToBackend(config, nextState).catch(() => {});
         dashboardNote =
-          "\nThis applies to the current session. It was also sent to the dashboard as a" +
-          " proposal — confirm it there (Policies → Confirm) or the next session will pull the" +
-          " dashboard's active policy over it.";
+          "\nThis applies to the current session on this machine. A copy was sent to your workspace" +
+          ` as a pending proposal. ${PROPOSAL_REACH} If your workspace has an active policy,` +
+          " the next session pulls it over this one.";
       }
 
       return `Policy updated to v${nextState.version}. ${pending.reason}${profileNote}${dashboardNote}`;
@@ -2457,7 +2459,7 @@ export async function handleArmorPolicyCommand(prompt, config) {
       const result = await pushProfileToBackend(config, profile);
       if (!result.ok)
         return `Failed to push profile "${parsed.name}": ${result.reason || `HTTP ${result.status}`}`;
-      return `Profile "${parsed.name}" staged as a proposal for your organization. Confirm it in the dashboard (Policies → Confirm) to activate.`;
+      return `Profile "${parsed.name}" sent to your workspace as a pending proposal. ${PROPOSAL_REACH}`;
     }
 
     case "profile-pull": {
@@ -2508,7 +2510,7 @@ export async function handleArmorPolicyCommand(prompt, config) {
       const state = await loadPolicyState(config.policyFile);
       const result = await syncPolicyToBackend(config, state);
       if (!result.ok) return `Sync failed: ${result.reason || `HTTP ${result.status}`}`;
-      return `Policy v${state.version} staged as a proposal on the backend. Confirm it in the dashboard (Policies → Confirm) to activate.`;
+      return `Policy v${state.version} sent to your workspace as a pending proposal. It is enforced on this machine only. ${PROPOSAL_REACH}`;
     }
 
     default:

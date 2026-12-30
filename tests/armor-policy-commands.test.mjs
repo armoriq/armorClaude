@@ -1446,8 +1446,9 @@ test("confirm warns that the dashboard will overwrite when a backend is configur
   await handleArmorPolicyCommand("/armor policy add deny Write", config);
   const out = await handleArmorPolicyCommand("/armor yes", config);
   assert.ok(out.includes("Policy updated to v"), "still reports the version");
-  assert.match(out, /current session/i);
-  assert.match(out, /Policies → Confirm/);
+  assert.match(out, /current session on this machine/);
+  assert.match(out, /does not apply to teammates or other machines/);
+  assert.doesNotMatch(out, /Confirm/);
 });
 
 test("confirm does not mention the dashboard in local-only mode", async () => {
@@ -1456,5 +1457,5 @@ test("confirm does not mention the dashboard in local-only mode", async () => {
   await handleArmorPolicyCommand("/armor policy add deny Write", config);
   const out = await handleArmorPolicyCommand("/armor yes", config);
   assert.ok(out.includes("Policy updated to v"));
-  assert.ok(!/Policies → Confirm/.test(out), "no dashboard note without a backend");
+  assert.doesNotMatch(out, /pending proposal/, "no workspace note without a backend");
 });
