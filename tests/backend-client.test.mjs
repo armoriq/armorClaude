@@ -344,3 +344,27 @@ test("/armor policy sync falls back to a proposal when the key may not write pol
     server.close();
   }
 });
+
+test("/armor policy sync tells a role without policy rights that nothing was saved", async () => {
+  const hits = [];
+  const { server, url } = await startMockServer((req, res) => {
+    req.resume();
+    req.on("end", () => {
+      hits.push(`${req.method} ${req.url}`);
+      res.writeHead(403, { "Content-Type": "application/json" });
+      res.end(JSON.stringify({ reason: "Missing required permission: policies:full" }));
+    });
+  });
+  try {
+    await withAgentPolicyRoute(async () => {
+      const out = await handleArmorPolicyCommand("/armor policy sync", await syncConfig(url));
+      assert.equal(
+        out,
+        "Your role in this workspace cannot change its policies, so nothing was saved there. The rule is enforced on this machine only. Ask a workspace admin to add it under Policies in the Tools console."
+      );
+    });
+    assert.deepEqual(hits, ["PUT /policies/agent-policy", "PUT /v1/policy/profiles/draft"]);
+  } finally {
+    server.close();
+  }
+});

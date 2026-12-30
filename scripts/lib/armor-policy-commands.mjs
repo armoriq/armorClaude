@@ -38,6 +38,8 @@ function agentPolicySaved(version, data) {
   return `${head} Find it in the Tools console under Policies. ${status}`;
 }
 
+const SYNC_FORBIDDEN =
+  "Your role in this workspace cannot change its policies, so nothing was saved there. The rule is enforced on this machine only. Ask a workspace admin to add it under Policies in the Tools console.";
 const PROPOSAL_REACH =
   "It does not apply to teammates or other machines, and it does not appear on the Policies page of the Tools console.";
 // Must reject "/" and ".": the name becomes a file path, so "../foo" would escape the profiles directory.
@@ -2379,9 +2381,9 @@ export async function handleArmorPolicyCommand(prompt, config) {
       if (config.apiKey && config.backendEndpoint) {
         syncPolicyToBackend(config, nextState).catch(() => {});
         dashboardNote =
-          "\nThis applies to the current session on this machine. A copy was sent to your workspace" +
-          ` as a pending proposal. ${PROPOSAL_REACH} If your workspace has an active policy,` +
-          " the next session pulls it over this one.";
+          "\nThis applies to the current session on this machine only. To save it to your workspace" +
+          " for teammates and other machines, run /armorclaude:armor policy sync. If your workspace" +
+          " has an active policy, the next session pulls it over this one.";
       }
 
       return `Policy updated to v${nextState.version}. ${pending.reason}${profileNote}${dashboardNote}`;
@@ -2527,6 +2529,7 @@ export async function handleArmorPolicyCommand(prompt, config) {
         return `Sync needs a sign-in. Run: ${loginCommand(config.backendEndpoint)}`;
       const state = await loadPolicyState(config.policyFile);
       const result = await syncAgentPolicy(config, state);
+      if (!result.ok && result.status === 403) return SYNC_FORBIDDEN;
       if (!result.ok) return `Sync failed: ${result.reason || `HTTP ${result.status}`}`;
       if (result.written) return agentPolicySaved(state.version, result.data);
       return `Policy v${state.version} sent to your workspace as a pending proposal. It is enforced on this machine only. ${PROPOSAL_REACH}`;
