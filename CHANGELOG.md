@@ -4,6 +4,10 @@ Changes to the ArmorClaude plugin, newest first. A stable install picks up code 
 
 ## [Unreleased]
 
+## [0.3.2] - 2026-12-31
+
+- fix: the PreToolUse checks run on the full tool input; only the audit row shortens it. A Bash command over 131,072 characters is refused
+
 ## [0.3.1] - 2026-12-29
 
 - fix: `trust_revoke` stays in force: the next tool call no longer mints a new token for the revoked plan (#631)
