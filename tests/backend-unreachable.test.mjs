@@ -174,7 +174,7 @@ test("a 401 signs the plugin out, blocks calls that change things with a sign-in
   const first = await bash();
   assert.doesNotMatch(reasonOf(first), /backend_unreachable/);
   assert.equal(decisionOf(first), "deny", JSON.stringify(first));
-  assert.match(reasonOf(first), /armoriq login --product armorclaude .*--force/);
+  assert.match(reasonOf(first), / login --product armorclaude .*--force/);
 
   const sent = backend.requests.length;
   const second = await bash();

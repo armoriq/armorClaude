@@ -1,63 +1,25 @@
-import { isPlainObject, isSubsetValue, normalizeToolName } from "./common.mjs";
+import { normalizeToolName } from "./common.mjs";
+import { plugin } from "./edge.mjs";
+import { toolPair } from "./tool-registry.mjs";
 
-export function planFromCall(payload) {
-  const goal = typeof payload.prompt === "string" ? payload.prompt : "ArmorClaude intent";
-  const plan = { steps: [], metadata: { goal, source: "claude-code" } };
-  if (typeof payload.toolName === "string" && payload.toolName.trim()) {
-    plan.steps.push({
-      action: payload.toolName.trim(),
-      mcp: payload.mcpName || "claude-code",
-      arguments: isPlainObject(payload.toolInput) ? payload.toolInput : {},
-    });
-  }
-  return plan;
-}
-
+/** ArmorIQ's plan check names a planned tool without its MCP server. */
 export function planCheckDenial(planCheck, toolName) {
-  const tool = normalizeToolName(toolName);
+  const tool = normalizeToolName(toolPair(toolName).tool);
   const named = (entry) => normalizeToolName(String(entry).split(":")[0]) === tool;
   if (!(planCheck?.deniedTools ?? []).some(named)) return null;
   const reason = (planCheck.deniedReasons ?? []).find(named);
   return `ArmorIQ plan check denied ${toolName}${reason ? ` (${reason})` : ""}`;
 }
 
-function getStepInputCandidates(step) {
-  const candidates = [];
-  if (isPlainObject(step.params)) {
-    candidates.push(step.params);
-  }
-  if (isPlainObject(step.arguments)) {
-    candidates.push(step.arguments);
-  }
-  return candidates;
-}
-
-export function findPlanStepIndices(plan, toolName, toolParams) {
-  const steps = Array.isArray(plan?.steps) ? plan.steps : [];
-  const normalizedTool = normalizeToolName(toolName);
+/** The plan's steps for this call's tool, and those of them whose arguments the call satisfies. */
+export function findPlanStepIndices(plan, call) {
   const matches = [];
   const paramMatches = [];
-  for (let idx = 0; idx < steps.length; idx += 1) {
-    const step = steps[idx];
-    if (!isPlainObject(step)) {
-      continue;
-    }
-    const action =
-      typeof step.action === "string"
-        ? step.action
-        : typeof step.tool === "string"
-          ? step.tool
-          : "";
-    if (normalizeToolName(action) !== normalizedTool) {
-      continue;
-    }
-    matches.push(idx);
-    if (toolParams) {
-      const inputCandidates = getStepInputCandidates(step);
-      if (inputCandidates.some((inputs) => isSubsetValue(inputs, toolParams))) {
-        paramMatches.push(idx);
-      }
-    }
+  for (const [index, step] of plan.steps.entries()) {
+    const { admitted, reason } = plugin().checkPlannedCall({ ...plan, steps: [step] }, call);
+    if (reason === "tool_not_in_plan") continue;
+    matches.push(index);
+    if (admitted) paramMatches.push(index);
   }
   return { matches, paramMatches };
 }

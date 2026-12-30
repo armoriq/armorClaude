@@ -4,16 +4,16 @@ import { randomUUID } from "node:crypto";
 import { writeFile } from "node:fs/promises";
 import path from "node:path";
 import { savePolicyState } from "../scripts/lib/policy.mjs";
-import { csrgToken, startBackend, startHookSession, waitFor } from "./helpers/hook-session.mjs";
+import {
+  boundPlan,
+  csrgToken,
+  startBackend,
+  startHookSession,
+  waitFor,
+} from "./helpers/hook-session.mjs";
 
 const PLAN_ID = randomUUID();
-const PLAN = {
-  goal: "read the repo",
-  steps: [
-    { action: "Read", mcp: "claude-code" },
-    { action: "Glob", mcp: "claude-code" },
-  ],
-};
+const PLAN = boundPlan("read the repo", ["Read"], ["Glob", { pattern: { lit: "*" } }]);
 
 const statement = (id, effect, tool) => ({
   id,

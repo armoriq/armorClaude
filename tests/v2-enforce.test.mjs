@@ -62,7 +62,7 @@ test("the minted plan carries each step's tool input as arguments, the field the
   await tokenReady();
   const [mint] = routed(backend, "POST /v1/tokens");
   assert.ok(mint, "no token mint");
-  assert.deepEqual(mint.body.plan.steps[0].arguments, { command: "ls" });
+  assert.deepEqual(mint.body.plan.steps[0].arguments, { command: { lit: "ls" } });
 });
 
 test("each call is decided from the org's v2 bundle with its real arguments, without a backend round trip", async (t) => {
@@ -508,8 +508,8 @@ test("the hook files a review hold from a bundle without an active policy", asyn
   bundle.agents[0].tools = [
     {
       name: "lookup_claim",
-      qualifiedName: "mcp__claims__lookup_claim",
-      server: "claims",
+      qualifiedName: "mcp__my_claims__lookup_claim",
+      server: "my_claims",
       schemaHash: null,
       capabilities: [],
       reviewRequired: true,
@@ -524,19 +524,21 @@ test("the hook files a review hold from a bundle without an active policy", asyn
     }),
   });
   const { hook, tokenReady } = await startHookSession(t, backend);
-  await bash(hook, "ls");
+  const lookup = {
+    hook_event_name: "PreToolUse",
+    tool_name: "mcp__my_claims__lookup_claim",
+    tool_input: { id: "example" },
+  };
+  await hook(lookup);
   await tokenReady();
 
-  const held = await hook({
-    hook_event_name: "PreToolUse",
-    tool_name: "mcp__claims__lookup_claim",
-    tool_input: { id: "example" },
-  });
+  const held = await hook(lookup);
   assert.equal(decisionOf(held), "deny");
   assert.match(reasonOf(held), /mcp_server\.review_required.*deleg-1/);
   const [check] = routed(backend, "POST /v1/check");
-  assert.equal(check.body.tool, "lookup_claim");
-  assert.equal(check.body.mcp, "claims");
+  assert.deepEqual([check.body.mcp, check.body.tool], ["my_claims", "lookup_claim"]);
+  const [step] = routed(backend, "POST /v1/tokens")[0].body.plan.steps;
+  assert.deepEqual([step.mcp, step.tool], [check.body.mcp, check.body.tool]);
 });
 
 test("the PreToolUse hook applies a workspace folder rule to direct and shell reads", async (t) => {

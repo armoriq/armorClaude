@@ -8,6 +8,7 @@ import {
   readFileSync,
   writeFileSync,
 } from "node:fs";
+import { createRequire } from "node:module";
 import os from "node:os";
 import path from "node:path";
 import armoriqSdk from "@armoriq/sdk";
@@ -17,6 +18,9 @@ const { profileName } = armoriqSdk;
 
 export const PRODUCTION = "https://api.armoriq.ai";
 export const STAGING = "https://staging-api.armoriq.ai";
+export const [SDK_CLI] = Object.keys(
+  createRequire(import.meta.url)("@armoriq/sdk/package.json").bin
+);
 export const GOLDEN_CREDENTIALS = new URL("../fixtures/golden-credentials.json", import.meta.url);
 
 function credentialsFile(home) {

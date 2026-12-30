@@ -7,6 +7,7 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import armoriqSdk from "@armoriq/sdk";
 import {
+  SDK_CLI,
   STAGING,
   loadConfigWithLogins,
   tempHome,
@@ -16,7 +17,7 @@ import {
 const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const hookRouter = path.join(repoRoot, "scripts", "hook-router.mjs");
 const loginLine = (backend) =>
-  `No ArmorClaude login for ${backend}. Run: ${backend === STAGING ? "armoriq-dev" : "armoriq"} login --product armorclaude --backend ${backend}`;
+  `No ArmorClaude login for ${backend}. Run: ${backend === STAGING ? "armoriq-dev" : SDK_CLI} login --product armorclaude --backend ${backend}`;
 
 function pluginEnv(home, dataDir, backend) {
   const target =

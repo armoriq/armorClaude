@@ -1,4 +1,5 @@
 import test from "node:test";
+import { boundPlan } from "./helpers/hook-session.mjs";
 import { NO_V2_POLICY_BACKEND } from "./helpers/v2-bundle.mjs";
 import assert from "node:assert/strict";
 import path from "node:path";
@@ -7,9 +8,7 @@ import { mkdtemp, writeFile } from "node:fs/promises";
 import { handlePreToolUse } from "../scripts/lib/engine.mjs";
 import { computePolicyHash, loadPolicyState, savePolicyState } from "../scripts/lib/policy.mjs";
 
-const PLAN = {
-  steps: [{ action: "Bash", mcp: "claude-code", arguments: { command: "ls" } }],
-};
+const PLAN = boundPlan("list", ["Bash", { command: { lit: "ls" } }]);
 const BASH = {
   hook_event_name: "PreToolUse",
   session_id: "s1",
@@ -73,7 +72,6 @@ async function confirmedPolicySession(overrides, session) {
           plan: PLAN,
           expiresAt: Math.floor(Date.now() / 1000) + 3600,
           policyHash,
-          intentPolicyCompilerVersion: "sdk-csrg-policy-v1",
           ...session,
         },
       },

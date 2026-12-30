@@ -6,7 +6,13 @@ import { mkdtemp } from "node:fs/promises";
 import { createRequire } from "node:module";
 import os from "node:os";
 import path from "node:path";
-import { csrgToken, startHookSession, waitFor } from "./helpers/hook-session.mjs";
+import {
+  boundPlan,
+  csrgReanchor,
+  csrgToken,
+  startHookSession,
+  waitFor,
+} from "./helpers/hook-session.mjs";
 
 const { startStandIn } = createRequire(import.meta.url)("@armoriq/sdk/plugin/testing");
 const LOOPBACK = new Set(["127.0.0.1", "::1", "[::1]", "localhost"]);
@@ -59,7 +65,10 @@ function answerEveryCall(standIn, planId) {
       approval: { delegationId: "deleg-1" },
     })
   );
-  standIn.answer("reanchor", ok({ trustId: "trust-1", delta: "d", plan_hash: "h2" }));
+  standIn.answer("reanchor", (r) => {
+    const [status, body] = csrgReanchor(r.body);
+    return { status, body };
+  });
   standIn.answer("revoke", ok({ trustId: "trust-2", delta: "d" }));
   standIn.answer("audit", (r) => ({
     status: 200,
@@ -96,13 +105,7 @@ test("a session sends every ArmorIQ call only to the configured ArmorIQ origin, 
     tool_name: "Write",
     tool_input: { file_path: "/workspace/secrets/a.txt", content: "hi" },
   });
-  const revised = {
-    goal: "list and read",
-    steps: [
-      { action: "Bash", mcp: "claude-code" },
-      { action: "Read", mcp: "claude-code" },
-    ],
-  };
+  const revised = boundPlan("list and read", ["Bash", { command: { free: null } }], ["Read"]);
   writeFileSync(
     path.join(dataDir, `pending-plan.${sessionId}.json`),
     JSON.stringify({ sessionId, plan: revised })

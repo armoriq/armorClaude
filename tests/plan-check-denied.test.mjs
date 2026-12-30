@@ -5,7 +5,7 @@ import { readFileSync } from "node:fs";
 import { writeFile } from "node:fs/promises";
 import path from "node:path";
 import { computePolicyHash, savePolicyState } from "../scripts/lib/policy.mjs";
-import { csrgToken, startBackend, startHookSession } from "./helpers/hook-session.mjs";
+import { boundPlan, csrgToken, startBackend, startHookSession } from "./helpers/hook-session.mjs";
 
 const POLICY = {
   schemaVersion: "armor.policy.v1",
@@ -28,10 +28,14 @@ const ALLOW_ALL = {
   metadata: { name: "allow-all", description: "" },
   statements: [],
 };
-const PLAN = {
-  goal: "edit the repo",
-  steps: ["Bash", "Edit", "Read", "WebFetch"].map((action) => ({ action, mcp: "claude-code" })),
-};
+const PLAN = boundPlan(
+  "edit the repo",
+  ["Bash"],
+  ["Edit"],
+  ["Read"],
+  ["WebFetch"],
+  ["send_money", {}, "bank"]
+);
 
 async function plannedSession(t, { planCheck, policy = POLICY, env }) {
   const backend = await startBackend();
@@ -57,7 +61,6 @@ async function plannedSession(t, { planCheck, policy = POLICY, env }) {
     plan: PLAN,
     expiresAt: 4_102_444_800,
     policyHash: computePolicyHash(policy),
-    intentPolicyCompilerVersion: "sdk-csrg-policy-v1",
   };
   await writeFile(
     path.join(session.dataDir, "runtime.json"),
@@ -98,6 +101,15 @@ test("in enforce mode a tool the plan check denies is denied with the backend's 
   assert.match(reasonOf(output), /plan check denied Bash/);
   assert.match(reasonOf(output), /Bash: block:forbid-shell#0/);
   assert.doesNotMatch(reasonOf(await pre("Edit", { file_path: "a.txt" })), /plan check denied/);
+});
+
+// regression: #571
+test("a planned MCP tool the plan check denies by its bare name is denied", async (t) => {
+  const { pre } = await plannedSession(t, {
+    planCheck: check(true, ["send_money"], ["send_money: block:no-money#0"]),
+  });
+  const output = await pre("mcp__bank__send_money", { amount: 5 });
+  assert.match(reasonOf(output), /plan check denied mcp__bank__send_money \(send_money: block/);
 });
 
 test("a plan check that did not validate still denies the tools it lists", async (t) => {

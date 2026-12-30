@@ -1,12 +1,21 @@
+import { isDeepStrictEqual } from "node:util";
 import { z } from "zod";
+import { normalizeToolName, redactSecrets, sanitizeParams } from "./common.mjs";
+import { plugin } from "./edge.mjs";
+import { callOf, toolPair } from "./tool-registry.mjs";
 
 export const PLAN_STEP_SCHEMA = z.object({
-  action: z.string().min(1).describe("Tool name (e.g. Read, Edit, Bash, mcp__server__tool)"),
-  description: z.string().optional().describe("Why this step is needed"),
+  action: z
+    .string()
+    .trim()
+    .min(1)
+    .describe("Tool name exactly as you call it (e.g. Read, Bash, mcp__server__tool)"),
   arguments: z
     .record(z.string(), z.unknown())
     .optional()
-    .describe("The tool parameters you expect to pass"),
+    .describe(
+      'Required. Every argument the call will pass, by name: its exact value, {"free": null} or {"deferred": "step 1"}'
+    ),
 });
 
 export const INTENT_PLAN_ZOD = z.object({
@@ -14,32 +23,71 @@ export const INTENT_PLAN_ZOD = z.object({
   steps: z
     .array(PLAN_STEP_SCHEMA)
     .min(1)
+    .max(200)
     .describe("Ordered list of tool calls the agent intends to make"),
 });
 
 export const INTENT_PLAN_FORMAT = `{
-  "goal": "<one-line summary of the task>",
+  "goal": "Rename the retry option in the README",
   "steps": [
-    {
-      "action": "<ToolName e.g. Read, Edit, Bash, Grep, Glob, Write, WebFetch>",
-      "description": "<why this step is needed>",
-      "arguments": { /* expected tool parameters, optional */ }
-    }
+    {"action": "Grep", "arguments": {"pattern": "retry", "path": "/repo/README.md"}},
+    {"action": "Edit", "arguments": {
+      "file_path": "/repo/README.md",
+      "old_string": {"deferred": "step 1"},
+      "new_string": {"free": null}
+    }}
   ]
-}`;
+}
 
-export function normalizeIntentPlan(parsed) {
+Name every argument each call will pass. Give its exact value when you know it, {"free": null} for text you will write later, or {"deferred": "step 1"} for a value an earlier step returns. A file path is always the exact value: leave out a step whose file you do not know yet, and register the plan again once you do. Use {} only for a tool that takes no arguments.`;
+
+const NEEDS_ARGUMENTS = new Set([
+  "bash",
+  "powershell",
+  "read",
+  "write",
+  "edit",
+  "multiedit",
+  "notebookedit",
+  "grep",
+  "glob",
+  "webfetch",
+  "websearch",
+  "agent",
+  "task",
+  "skill",
+]);
+const HAS_DESCRIPTION = new Set(["bash", "powershell", "agent", "task"]);
+
+function statedStep({ action, arguments: stated }, mcpName) {
+  const pair = toolPair(action, mcpName);
+  const builtIn = pair.mcp === mcpName ? normalizeToolName(pair.tool) : "";
+  if (!stated || (NEEDS_ARGUMENTS.has(builtIn) && !Object.keys(stated).length)) return pair;
   return {
-    steps: parsed.steps.map((s) => ({
-      action: s.action,
-      tool: s.action,
-      mcp: "claude-code",
-      description: s.description || "",
-      arguments: s.arguments || {},
-    })),
-    metadata: {
-      goal: parsed.goal,
-      source: "claude-registered",
-    },
+    ...pair,
+    arguments: HAS_DESCRIPTION.has(builtIn) ? { description: { free: null }, ...stated } : stated,
   };
+}
+
+/** The signed plan for what the agent stated, or the problems it has to fix first. */
+export function planFromIntent({ goal, steps }, mcpName) {
+  return plugin().planFromStated(
+    goal,
+    steps.map((step) => statedStep(step, mcpName))
+  );
+}
+
+/** A one-step plan of a call nobody planned. A value the plugin cuts or redacts is left open. */
+export function planFromCall(toolName, toolInput, { goal, mcpName, sanitize }) {
+  const call = callOf(toolName, toolInput, mcpName);
+  const kept = redactSecrets(sanitizeParams(call.arguments, sanitize));
+  const bound = Object.entries(call.arguments).map(([name, value]) => [
+    name,
+    plugin().FILE_PATH_ARGUMENTS.has(name) || isDeepStrictEqual(kept[name], value)
+      ? { lit: value }
+      : { free: null },
+  ]);
+  return plugin().planFromStated(goal || toolName, [
+    { ...call, arguments: Object.fromEntries(bound) },
+  ]).plan;
 }

@@ -3,13 +3,12 @@ import assert from "node:assert/strict";
 import { mkdtemp, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
-import { createRequire } from "node:module";
 import { declaredCli, loginCommand } from "../scripts/lib/config.mjs";
 import { handleSessionStart } from "../scripts/lib/engine.mjs";
-import { loadConfigWithLogins } from "./helpers/login-profile.mjs";
+import { loadConfigWithLogins, SDK_CLI } from "./helpers/login-profile.mjs";
 
 const PROD = "https://api.armoriq.ai";
-const LOGIN_LINE = `No ArmorClaude login for ${PROD}. Run: armoriq login --product armorclaude --backend ${PROD}`;
+const LOGIN_LINE = `No ArmorClaude login for ${PROD}. Run: ${SDK_CLI} login --product armorclaude --backend ${PROD}`;
 
 for (const [file, forced, orgMonitor, orgModeUnknown] of [
   [null, "", false, true],
@@ -109,12 +108,10 @@ test("SessionStart when unconfigured: the login line shows once per session, the
 });
 
 test("the login command names the CLI the installed SDK package declares", () => {
-  const { bin } = createRequire(import.meta.url)("@armoriq/sdk/package.json");
-  assert.deepEqual(Object.keys(bin), ["armoriq"]);
-  assert.equal(loginCommand(), "armoriq login --product armorclaude");
+  assert.equal(loginCommand(), `${SDK_CLI} login --product armorclaude`);
   assert.equal(
     loginCommand(PROD),
-    "armoriq login --product armorclaude --backend https://api.armoriq.ai"
+    `${SDK_CLI} login --product armorclaude --backend https://api.armoriq.ai`
   );
   assert.equal(
     loginCommand("https://staging-api.armoriq.ai"),
