@@ -340,7 +340,9 @@ function withWouldBe(dto, wouldBe) {
     ...dto,
     would_be: wouldBe.action,
     would_be_code: wouldBe.code ?? null,
-    would_be_reason: redactSecrets(String(wouldBe.reason ?? "")).slice(0, 1000),
+    would_be_reason: redactSecrets(String(wouldBe.reason ?? ""))
+      .slice(0, 1000)
+      .toWellFormed(),
   };
 }
 

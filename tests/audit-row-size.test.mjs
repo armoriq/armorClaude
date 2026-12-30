@@ -5,6 +5,7 @@ import { readFileSync } from "node:fs";
 import { writeFile } from "node:fs/promises";
 import path from "node:path";
 import { fitAuditRow } from "../scripts/lib/audit-wal.mjs";
+import { rememberWouldBe } from "../scripts/lib/org-mode.mjs";
 import { boundPlan, startBackend, startHookSession, waitFor } from "./helpers/hook-session.mjs";
 
 const WAL_LINE_CAP = 4000;
@@ -29,9 +30,9 @@ function sdkIntentToken() {
   };
 }
 
-async function startSession(t) {
+async function startSession(t, env) {
   const backend = await startBackend();
-  const session = await startHookSession(t, backend);
+  const session = await startHookSession(t, backend, env);
   await writeFile(
     path.join(session.dataDir, "runtime.json"),
     JSON.stringify({
@@ -163,6 +164,23 @@ test("a cut never leaves half of an emoji", () => {
     const row = fitAuditRow({ tool: "Bash", error_message: start + "😀".repeat(2000) });
     assert.ok(row.error_message.isWellFormed(), JSON.stringify(row.error_message.slice(-30)));
   }
+});
+
+test("a shortened argument name or Monitor reason never ends on half of an emoji", async (t) => {
+  const { backend, dataDir, sessionId, hook } = await startSession(t, { ARMORIQ_ORG_MODE: "" });
+  await writeFile(path.join(dataDir, "org-mode.json"), JSON.stringify({ mode: "shadow" }));
+  const long = `x${"😀".repeat(600)}`;
+  const call = { tool_name: "Bash", tool_use_id: "toolu-1", tool_input: { [long]: "x" } };
+  await rememberWouldBe(
+    dataDir,
+    { session_id: sessionId, ...call },
+    { action: "block", reason: long }
+  );
+  await hook({ hook_event_name: "PostToolUse", ...call, tool_response: {} });
+  await waitFor(() => backend.auditRows.length === 1, 15_000, "the audit row at the backend");
+  const [{ input, would_be_reason }] = backend.auditRows;
+  for (const text of [input.armoriq_plan.argument, would_be_reason])
+    assert.ok(text.length > 100 && text.isWellFormed() && text.endsWith("\ufffd"));
 });
 
 test("a policy record too long for the row is dropped, and the row stays", () => {
