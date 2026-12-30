@@ -202,13 +202,16 @@ test("evaluateOpa fail-closed on network error", async () => {
   assert.ok(result.reason.includes("fail-closed"));
 });
 
+// regression: #3753
 test("evaluateOpa asks OPA about every call", async () => {
   resetOpaClientState();
+  const asked = [];
   const { server, url } = await startMockOpa((req, res) => {
     let body = "";
     req.on("data", (c) => (body += c));
     req.on("end", () => {
       const { params } = JSON.parse(body).input.resource;
+      asked.push(params.command);
       res.writeHead(200, { "Content-Type": "application/json" });
       res.end(JSON.stringify({ result: { allow: params.command === "ls" } }));
     });
@@ -226,7 +229,34 @@ test("evaluateOpa asks OPA about every call", async () => {
       );
     assert.equal((await decide("ls")).allowed, true);
     assert.equal((await decide("pwd")).allowed, false);
+    assert.equal((await decide("ls")).allowed, true);
+    assert.deepEqual(asked, ["ls", "pwd", "ls"]);
   } finally {
+    server.close();
+  }
+});
+
+// regression: #3753
+test("evaluateOpa denies when OPA starts an answer and never ends it", async () => {
+  resetOpaClientState();
+  const { server, url } = await startMockOpa((req, res) => {
+    res.writeHead(200, { "Content-Type": "application/json" });
+    res.write('{"result":');
+  });
+  try {
+    const cfg = {
+      opaPdpUrl: url,
+      opaTimeoutMs: 100,
+      opaCircuitBreakerThreshold: 1,
+      opaCircuitResetMs: 60000,
+    };
+    const input = { resource: { toolName: "Bash" }, context: {}, policies: [], subject: {} };
+    const stalled = await evaluateOpa(cfg, input);
+    assert.equal(stalled.allowed, false);
+    assert.match(stalled.reason, /unreachable/);
+    assert.match((await evaluateOpa(cfg, input)).reason, /circuit breaker/);
+  } finally {
+    server.closeAllConnections();
     server.close();
   }
 });

@@ -22,18 +22,19 @@ export async function evaluateOpa(config, opaInput) {
 
   const url = `${pdpUrl.replace(/\/+$/, "")}/v1/data/armoriq/authz/decision`;
 
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), timeoutMs);
   try {
-    const controller = new AbortController();
-    const timer = setTimeout(() => controller.abort(), timeoutMs);
     const response = await fetch(url, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ input: opaInput }),
       signal: controller.signal,
     });
-    clearTimeout(timer);
-
-    const data = await response.json().catch(() => null);
+    const data = await response.json().catch((err) => {
+      if (err instanceof SyntaxError) return null;
+      throw err;
+    });
     const result = data?.result;
 
     consecutiveFailures = 0;
@@ -67,5 +68,7 @@ export async function evaluateOpa(config, opaInput) {
       circuitOpenUntil = Date.now() + resetMs;
     }
     return { allowed: false, reason: `OPA unreachable — fail-closed (${err?.message || err})` };
+  } finally {
+    clearTimeout(timer);
   }
 }
