@@ -333,7 +333,7 @@ test("an Enforce session that requires intent is minted by the new login once it
   const registerPlan = () =>
     writeFileSync(
       path.join(B.dataDir, `pending-plan.${sessionId}.json`),
-      JSON.stringify({ sessionId, plan: PLAN, tokenRaw: "" })
+      JSON.stringify({ sessionId, plan: PLAN })
     );
   registerPlan();
   await handlePreToolUse(bash, A);
@@ -379,7 +379,7 @@ test("an Enforce session denied for a missing plan after a login change queues t
   };
   writeFileSync(
     path.join(B.dataDir, `pending-plan.${sessionId}.json`),
-    JSON.stringify({ sessionId, plan: PLAN, tokenRaw: "" })
+    JSON.stringify({ sessionId, plan: PLAN })
   );
   await handlePreToolUse(bash, A);
   await daemonTick([A]);

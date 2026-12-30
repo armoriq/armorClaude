@@ -72,6 +72,19 @@ test("parseToolIdentity: external MCP tools", () => {
   assert.equal(r.toolName, "create_issue");
 });
 
+// regression: #571
+test("parseToolIdentity: a server name may hold an underscore", () => {
+  for (const [name, server, tool] of [
+    ["mcp__my_bank__send_money", "my_bank", "send_money"],
+    ["mcp__plugin_acme_my_bank__send_money", "my_bank", "send_money"],
+    ["mcp__bank__get__all", "bank", "get__all"],
+  ]) {
+    const { category, serverName, toolName } = parseToolIdentity(name);
+    assert.match(category, /-mcp$/);
+    assert.deepEqual([serverName, toolName], [server, tool]);
+  }
+});
+
 test("parseToolIdentity: plugin MCP tools", () => {
   const r = parseToolIdentity("mcp__plugin_myco_slack__send_message");
   assert.equal(r.category, "plugin-mcp");

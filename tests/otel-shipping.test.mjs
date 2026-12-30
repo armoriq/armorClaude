@@ -1594,9 +1594,10 @@ test("a deny-with-hint exports the rule's code and keeps the prompt and tool inp
     await hook({ hook_event_name: "SessionStart", source: "startup" });
     await hook({ hook_event_name: "UserPromptSubmit", prompt: "deploy with PROMPT_SECRET_77" });
     const { stdout } = await hook({ hook_event_name: "PreToolUse", ...tool });
-    assert.match(stdout, /"permissionDecision":"deny".*PROMPT_SECRET_77/);
-    assert.doesNotMatch(stdout, /intent_plan_missing/);
     const secret = /PROMPT_SECRET_77|TOOL_SECRET_41/;
+    assert.match(stdout, /"permissionDecision":"deny"/);
+    assert.doesNotMatch(stdout, /intent_plan_missing/);
+    assert.doesNotMatch(stdout, secret);
     const holders = (pattern) =>
       filesUnder(dataDir)
         .filter((file) => pattern.test(readFileSync(file, "utf8")))

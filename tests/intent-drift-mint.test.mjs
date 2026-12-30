@@ -69,7 +69,6 @@ test("off-plan tool is denied instead of minting a plan around itself", async ()
     sessions: {
       s1: {
         plan: { steps: [{ action: "Read" }], metadata: { goal: "read the readme" } },
-        allowedActions: ["read"],
         updatedAt: Math.floor(Date.now() / 1000),
       },
     },
@@ -100,7 +99,6 @@ test("registered plan survives an off-plan call", async () => {
     sessions: {
       s1: {
         plan: { steps: [{ action: "Read" }], metadata: { goal: "read the readme" } },
-        allowedActions: ["read"],
         updatedAt: Math.floor(Date.now() / 1000),
       },
     },
@@ -157,7 +155,6 @@ test("monitor mode still reports but does not block", async () => {
     sessions: {
       s1: {
         plan: { steps: [{ action: "Read" }], metadata: { goal: "read the readme" } },
-        allowedActions: ["read"],
         updatedAt: Math.floor(Date.now() / 1000),
       },
     },

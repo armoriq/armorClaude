@@ -56,7 +56,6 @@ test("the daemon's keeper mints a session a hook marked pending, and writes the 
   assert.deepEqual(mints[0].body.plan, PLAN);
   assert.equal(mints[0].body.context_id, sessionId);
   assert.equal(session().keeper.state.kind, "active");
-  assert.deepEqual(session().allowedActions, ["bash"]);
   assert.ok(Number.isFinite(session().expiresAt));
 });
 
@@ -84,7 +83,7 @@ test("a second plan is re-anchored by the keeper with the session's token, and S
   };
   writeFileSync(
     path.join(dataDir, `pending-plan.${sessionId}.json`),
-    JSON.stringify({ sessionId, plan: revised, tokenRaw: "", allowedActions: ["bash", "read"] })
+    JSON.stringify({ sessionId, plan: revised })
   );
   await hook(bash);
   await waitFor(
@@ -170,7 +169,7 @@ test("a re-anchored session keeps the policy the keeper mints with, so its next 
   };
   writeFileSync(
     path.join(dataDir, `pending-plan.${sessionId}.json`),
-    JSON.stringify({ sessionId, plan: revised, tokenRaw: "", allowedActions: ["bash", "read"] })
+    JSON.stringify({ sessionId, plan: revised })
   );
 
   await hook(bash);

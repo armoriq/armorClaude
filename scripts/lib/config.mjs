@@ -210,7 +210,6 @@ export function loadConfig(env = process.env) {
     autoReanchor: true,
     autoRevokeOnEnd: true,
     daemonEnabled: true,
-    strictParamCheck: false, // advisory — LLM params are predictions
     policyUpdateEnabled: true,
     policyUpdateAllowList: ["*"],
     mcpDenyByDefault: true,

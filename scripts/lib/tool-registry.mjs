@@ -1,5 +1,6 @@
-const MCP_PATTERN = /^mcp__([^_]+(?:__[^_]+)*)__([^_]+.*)$/i;
-const PLUGIN_MCP_PATTERN = /^mcp__plugin_([^_]+)_([^_]+(?:__[^_]+)*)__([^_]+.*)$/i;
+// Claude Code ends the server name at the first "__"; one "_" can be part of it.
+const MCP_PATTERN = /^mcp__(.+?)__(.+)$/i;
+const PLUGIN_MCP_PATTERN = /^mcp__plugin_([^_]+)_(.+?)__(.+)$/i;
 
 export function parseToolIdentity(toolName) {
   if (!toolName || typeof toolName !== "string") {

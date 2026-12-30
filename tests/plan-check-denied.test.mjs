@@ -5,7 +5,7 @@ import { readFileSync } from "node:fs";
 import { writeFile } from "node:fs/promises";
 import path from "node:path";
 import { computePolicyHash, savePolicyState } from "../scripts/lib/policy.mjs";
-import { csrgToken, startBackend, startHookSession, waitFor } from "./helpers/hook-session.mjs";
+import { csrgToken, startBackend, startHookSession } from "./helpers/hook-session.mjs";
 
 const POLICY = {
   schemaVersion: "armor.policy.v1",
@@ -30,10 +30,7 @@ const ALLOW_ALL = {
 };
 const PLAN = {
   goal: "edit the repo",
-  steps: [
-    { action: "Bash", mcp: "claude-code" },
-    { action: "Edit", mcp: "claude-code" },
-  ],
+  steps: ["Bash", "Edit", "Read", "WebFetch"].map((action) => ({ action, mcp: "claude-code" })),
 };
 
 async function plannedSession(t, { planCheck, policy = POLICY, env }) {
@@ -66,6 +63,8 @@ async function plannedSession(t, { planCheck, policy = POLICY, env }) {
     path.join(session.dataDir, "runtime.json"),
     JSON.stringify({ sessions: { [session.sessionId]: state } })
   );
+  // The first save of the session writes the plan check where read-only calls look for it.
+  await session.hook({ hook_event_name: "UserPromptSubmit", prompt: "edit the repo" });
   const pre = (tool_name, tool_input) =>
     session.hook({ hook_event_name: "PreToolUse", tool_name, tool_input });
   return { ...session, pre };
@@ -134,96 +133,55 @@ test("in monitor mode a denied tool runs and the would-be denial is logged", asy
   assert.match(log, /monitor: ArmorIQ plan check denied Bash \(Bash: block:forbid-shell#0\)/);
 });
 
-async function registeredSession(t, { planCheck, policy = POLICY, env }) {
-  const backend = await startBackend({
-    "POST /v1/tokens": () => {
-      const [status, body] = csrgToken(randomUUID(), "jwt-keeper");
-      return [status, { ...body, policy_validation: wireCheck(planCheck) }];
-    },
-  });
-  const session = await startHookSession(t, backend, env);
-  await savePolicyState(path.join(session.dataDir, "policy.json"), { version: 1, policy });
-  const plan = {
-    goal: "read the docs",
-    steps: [
-      { action: "Read", mcp: "claude-code" },
-      { action: "WebFetch", mcp: "claude-code" },
-      { action: "Edit", mcp: "claude-code" },
-    ],
-  };
-  const planId = randomUUID();
-  const token = {
-    tokenId: "intent-ref",
-    planHash: "plan-hash",
-    planId,
-    signature: "sig",
-    issuedAt: 1,
-    expiresAt: 4_102_444_800,
-    policy: {},
-    compositeIdentity: "",
-    stepProofs: [],
-    totalSteps: plan.steps.length,
-    rawToken: { plan, plan_id: planId, token: {}, plan_hash: "plan-hash" },
-    planCheck,
-  };
-  await writeFile(
-    path.join(session.dataDir, `pending-plan.${session.sessionId}.json`),
-    JSON.stringify({
-      sessionId: session.sessionId,
-      plan,
-      tokenRaw: JSON.stringify(token),
-      allowedActions: ["read", "webfetch", "edit"],
-      expiresAt: 4_102_444_800,
-      policyHash: computePolicyHash(policy),
-      intentPolicyCompilerVersion: "sdk-csrg-policy-v1",
-      registeredAt: Date.now(),
-    })
-  );
-  const pre = (tool_name, tool_input) =>
-    session.hook({ hook_event_name: "PreToolUse", tool_name, tool_input });
-  return { ...session, pre };
-}
-
 const READ_DENIED = check(
   true,
   ["Read", "WebFetch"],
   ["Read: block:no-reads#0", "WebFetch: block:no-fetch#0"]
 );
 
-test("in enforce mode a Read or WebFetch the plan check denies is denied, before and after the plan is consumed (#394)", async (t) => {
-  const { pre, dataDir } = await registeredSession(t, { planCheck: READ_DENIED });
-  const first = await pre("Read", { file_path: "/tmp/a.txt" });
-  assert.equal(denied(first), true, JSON.stringify(first));
-  assert.match(reasonOf(first), /plan check denied Read \(Read: block:no-reads#0\)/);
+test("in enforce mode a Read or WebFetch the minted plan's check denies is denied, until a new plan waits (#394)", async (t) => {
+  const backend = await startBackend({
+    "POST /v1/tokens": () => {
+      const [status, body] = csrgToken(randomUUID());
+      return [status, { ...body, policy_validation: wireCheck(READ_DENIED) }];
+    },
+  });
+  const { dataDir, sessionId, hook, tokenReady } = await startHookSession(t, backend);
+  await savePolicyState(path.join(dataDir, "policy.json"), { version: 1, policy: POLICY });
+  const pre = (tool_name, tool_input) =>
+    hook({ hook_event_name: "PreToolUse", tool_name, tool_input });
+  const register = () =>
+    writeFile(
+      path.join(dataDir, `pending-plan.${sessionId}.json`),
+      JSON.stringify({ sessionId, plan: PLAN })
+    );
+  await register();
+  await pre("Edit", { file_path: "/tmp/a.txt" });
+  await tokenReady();
+
+  const read = await pre("Read", { file_path: "/tmp/a.txt" });
+  assert.match(reasonOf(read), /plan check denied Read \(Read: block:no-reads#0\)/);
   const fetch = await pre("WebFetch", { url: "https://example.com", prompt: "x" });
-  assert.equal(denied(fetch), true, JSON.stringify(fetch));
   assert.match(reasonOf(fetch), /plan check denied WebFetch/);
-  await pre("Edit", { file_path: "/tmp/a.txt", old_string: "a", new_string: "b" });
-  const minted = () =>
-    readFileSync(path.join(dataDir, "runtime.json"), "utf8").includes("jwt-keeper");
-  await waitFor(minted, 10_000, "the keeper's token");
-  const later = await pre("Read", { file_path: "/tmp/a.txt" });
-  assert.equal(denied(later), true, JSON.stringify(later));
-  assert.match(reasonOf(later), /plan check denied Read/);
   assert.equal(denied(await pre("Glob", { pattern: "*" })), false);
+  await register();
+  assert.equal(denied(await pre("Read", { file_path: "/tmp/a.txt" })), false);
 });
 
 test("a read-only tool the plan check does not name still runs (#394)", async (t) => {
-  const { pre } = await registeredSession(t, {
+  const { pre } = await plannedSession(t, {
     planCheck: check(true, ["Bash"], ["Bash: block:forbid-shell#0"]),
   });
-  assert.equal(denied(await pre("Read", { file_path: "/tmp/a.txt" })), false);
-  await pre("Edit", { file_path: "/tmp/a.txt", old_string: "a", new_string: "b" });
   assert.equal(denied(await pre("Read", { file_path: "/tmp/a.txt" })), false);
 });
 
 test("under the All Allow template the plan check does not block read-only tools (#394)", async (t) => {
-  const { pre } = await registeredSession(t, { policy: ALLOW_ALL, planCheck: READ_DENIED });
+  const { pre } = await plannedSession(t, { policy: ALLOW_ALL, planCheck: READ_DENIED });
   assert.doesNotMatch(reasonOf(await pre("Read", { file_path: "/tmp/a.txt" })), /plan check/);
 });
 
 test("in monitor mode a Read the plan check denies runs and the would-be denial is logged (#394)", async (t) => {
-  const { pre, dataDir } = await registeredSession(t, {
+  const { pre, dataDir } = await plannedSession(t, {
     env: { ARMORIQ_ENV: "staging" },
     planCheck: READ_DENIED,
   });

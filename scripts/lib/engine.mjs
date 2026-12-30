@@ -13,7 +13,6 @@ import {
   allowWithNotice,
   blockPrompt,
   denyPreTool,
-  denyPreToolWithHint,
   MODE_NOTE,
   modeNoteFor,
   toolsMode,
@@ -24,14 +23,7 @@ import {
   syncActivePolicyFromBackend,
 } from "./armor-policy-commands.mjs";
 import { getTemplateNames, getTemplate } from "./policy-templates.mjs";
-import {
-  checkIntentTokenPlan,
-  checkToolAgainstPlan,
-  extractAllowedActions,
-  findPlanStepIndices,
-  planCheckDenial,
-  resolvePlan,
-} from "./intent.mjs";
+import { findPlanStepIndices, planCheckDenial, planFromCall } from "./intent.mjs";
 import {
   keeperLogin,
   keeperRequest,
@@ -193,7 +185,6 @@ function invalidateTokenOnKeyChange(session, config) {
   // mint path runs fresh with the new key.
   session.intentTokenRaw = "";
   session.plan = undefined;
-  session.allowedActions = [];
   session.expiresAt = 0;
   delete session.apiKeyPrefix;
   return true;
@@ -207,7 +198,6 @@ function invalidateTokenOnPolicyChange(session, currentPolicyHash) {
   if (!hasCachedIntentState) return false;
   if (session.policyHash && session.policyHash === currentPolicyHash) return false;
   session.intentTokenRaw = "";
-  session.allowedActions = [];
   session.expiresAt = 0;
   session.policyHash = currentPolicyHash;
   if (session.planCaptured) {
@@ -224,35 +214,9 @@ function invalidateTokenOnCompilerChange(session) {
   if (!hasCachedIntentState) return false;
   if (session.intentPolicyCompilerVersion === INTENT_POLICY_COMPILER_VERSION) return false;
   session.intentTokenRaw = "";
-  session.allowedActions = [];
   session.expiresAt = 0;
   session.intentPolicyCompilerVersion = INTENT_POLICY_COMPILER_VERSION;
   return true;
-}
-
-function hasInputIntentToken(input) {
-  return [
-    input?.intentTokenRaw,
-    input?.intent_token_raw,
-    input?.intent_token,
-    input?.intentToken,
-  ].some((value) => typeof value === "string" && value.trim());
-}
-
-function readIntentTokenRaw(input, session) {
-  const candidates = [
-    input.intentTokenRaw,
-    input.intent_token_raw,
-    input.intent_token,
-    input.intentToken,
-    session.intentTokenRaw,
-  ];
-  for (const value of candidates) {
-    if (typeof value === "string" && value.trim()) {
-      return value.trim();
-    }
-  }
-  return "";
 }
 
 function denyOrAllow(config, code, reason) {
@@ -262,15 +226,18 @@ function denyOrAllow(config, code, reason) {
   return null;
 }
 
-async function tokenBlocked(config, tokenCheck) {
-  if (!tokenCheck.planCheckDenied) {
-    return denyOrAllow(config, "intent_token_blocked", tokenCheck.blockReason);
-  }
+const denyForPlan = (code, reason) =>
+  denyPreTool(
+    code,
+    `${reason}\n\nCall register_intent_plan with a plan of the whole task. It replaces the current plan, so list every step still to do. Format:\n${INTENT_PLAN_FORMAT}`
+  );
+
+async function planCheckBlocked(config, reason) {
   if (!shouldDeny(config)) {
     const { appendDaemonLog } = await import("./daemon-log.mjs");
-    appendDaemonLog(config.dataDir, `[armorclaude] monitor: ${tokenCheck.blockReason}`);
+    appendDaemonLog(config.dataDir, `[armorclaude] monitor: ${reason}`);
   }
-  return denyOrAllow(config, "plan_check_denied", tokenCheck.blockReason);
+  return denyOrAllow(config, "plan_check_denied", reason);
 }
 
 function policyDecisionRequiresApproval(policyDecision) {
@@ -872,12 +839,8 @@ async function sessionPlanCheck(config, sessionId) {
     path.join(config.dataDir, `pending-plan.${sessionId}.json`),
     path.join(config.dataDir, "pending-plan.json"),
   ]) {
-    const pending = await readJson(pendingPath, null);
-    if (pending && (pending.tokenRaw || pending.plan)) {
-      return pending.intentPolicyCompilerVersion === INTENT_POLICY_COMPILER_VERSION
-        ? tokenPlanCheck(pending.tokenRaw)
-        : null;
-    }
+    // A new plan is waiting, so the check of the plan before it no longer applies.
+    if ((await readJson(pendingPath, null))?.plan) return null;
   }
   return readJson(file, null);
 }
@@ -1038,8 +1001,7 @@ async function decidePreToolUse(input, config, ctx = {}) {
     if (policyDecision === "deny" || isFrictionlessAllowPolicy(safePolicyState.policy))
       return safePolicyOutput;
     const denial = planCheckDenial(await sessionPlanCheck(config, sessionId), toolName);
-    const blocked =
-      denial && (await tokenBlocked(config, { planCheckDenied: true, blockReason: denial }));
+    const blocked = denial && (await planCheckBlocked(config, denial));
     return blocked || safePolicyOutput;
   }
 
@@ -1102,25 +1064,15 @@ async function decidePreToolUse(input, config, ctx = {}) {
     pending = await readJson(legacyPendingPath, null);
     pendingPath = legacyPendingPath;
   }
-  if (pending && (pending.tokenRaw || pending.plan)) {
-    const pendingPolicyState = await loadPolicyState(config.policyFile);
-    const pendingPolicyHash = computePolicyHash(pendingPolicyState.policy);
+  if (pending?.plan) {
     // A new plan on an active token is re-anchored by the daemon's keeper (keeperRequest below).
     // A plan from register_intent_plan has no token (the keeper mints), so the session's token
     // stays until the keeper replaces it.
-    const pendingToken =
-      pending.tokenRaw && pending.intentPolicyCompilerVersion === INTENT_POLICY_COMPILER_VERSION
-        ? { intentTokenRaw: pending.tokenRaw, expiresAt: pending.expiresAt }
-        : {};
     const pinnedKeeper = pinRevokedPlan(getSession(runtimeState, sessionId));
     upsertSession(runtimeState, sessionId, {
-      ...pendingToken,
       ...(pinnedKeeper ? { keeper: pinnedKeeper } : {}),
       plan: pending.plan,
       planCaptured: false,
-      allowedActions: Array.isArray(pending.allowedActions) ? pending.allowedActions : [],
-      policyHash: pending.policyHash || pendingPolicyHash,
-      intentPolicyCompilerVersion: INTENT_POLICY_COMPILER_VERSION,
     });
     await saveRuntimeState(config.runtimeFile, runtimeState);
     await unlink(pendingPath).catch(() => {});
@@ -1136,14 +1088,6 @@ async function decidePreToolUse(input, config, ctx = {}) {
   const allowAll = isFrictionlessAllowPolicy(policyState.policy);
   const enforceIntent = config.intentRequired && !allowAll;
 
-  // --- Policy evaluation: dispatch based on enforcement engine ---
-  let policyDecision = await evaluateConfiguredPolicy(config, policyState, toolName, toolInput);
-  ctx.v1 = policyDecision;
-  const requiresUserApproval = policyDecisionRequiresApproval(policyDecision);
-  if (!policyDecision.allowed && !requiresUserApproval) {
-    return denyPreTool("policy_denied", policyDecision.reason || "ArmorClaude policy denied");
-  }
-
   // --- Intent token verification ---
   // Reuse the runtimeState loaded above instead of re-reading from disk.
   const session = getSession(runtimeState, sessionId) || {};
@@ -1153,90 +1097,64 @@ async function decidePreToolUse(input, config, ctx = {}) {
     upsertSession(runtimeState, sessionId, session);
     forceMint = true;
   }
-  const policyTokenInvalidated = invalidateTokenOnPolicyChange(session, currentPolicyHash);
-  if (policyTokenInvalidated) {
+  if (invalidateTokenOnPolicyChange(session, currentPolicyHash)) {
     debugLog(config, "Policy hash changed; discarded cached intent token for fresh verification");
     upsertSession(runtimeState, sessionId, session);
     forceMint = true;
   }
-  let intentTokenRaw =
-    policyTokenInvalidated || (!session.policyHash && hasInputIntentToken(input))
-      ? ""
-      : readIntentTokenRaw(input, session);
-  let localPlan = session.plan;
-  let localExpiresAt = session.expiresAt;
-  let remoteAllowed = false;
-  let tokenCheckMatched = false;
-  // Set on a backend 402. Drops only the remote-token requirement; local
-  // policy deny/hold/allow is still enforced.
-  let billingDegraded = false;
-  let billingNotice = "";
-
-  // Check the plan before minting: the backend builds the minted plan from
-  // toolName/toolInput, so minting first lets an off-plan call validate
-  // against a plan derived from itself and drift enforcement fails open.
-  if (!intentTokenRaw && config.apiKey && !allowAll && enforceIntent && shouldDeny(config)) {
-    if (isPlainObject(localPlan)) {
-      const preMintCheck = checkToolAgainstPlan({
-        plan: localPlan,
-        toolName,
-        toolInput,
-        strict: !!config.strictParamCheck,
-      });
-      if (!preMintCheck.allowed) {
-        return denyPreToolWithHint(
-          "intent_drift",
-          preMintCheck.reason || "ArmorClaude intent drift",
-          {
-            toolName,
-            toolInput,
-            goal: session.lastPrompt,
-            knownPlan: localPlan,
-          }
-        );
-      }
-    } else {
-      // Nothing registered for this session. Minting a plan from the tool call
-      // would rubber-stamp it, so require register_intent_plan instead.
-      return denyPreToolWithHint(
-        "intent_plan_missing",
-        "ArmorClaude intent plan missing for this session",
-        {
-          toolName,
-          toolInput,
-          goal: session.lastPrompt,
-        }
-      );
-    }
-  }
-
-  // With no token yet, the daemon's keeper mints one for the session's plan; this call decides on
-  // that plan and never waits for the mint. A session with no plan (Monitor, capture) gets a
-  // one-step plan of this call.
-  const keeperPlan = isPlainObject(localPlan)
-    ? localPlan
-    : intentTokenRaw
-      ? null
-      : resolvePlan({ toolName, toolInput, prompt: session.lastPrompt, mcpName: config.mcpName });
-  if (keeperPlan && config.apiKey && !(allowAll && session.intentRequestFailed)) {
-    const plan = keeperPlan;
+  const localPlan = session.plan;
+  const asksForToken = config.apiKey && !(allowAll && session.intentRequestFailed);
+  const askForToken = (plan) => {
     const keeper = keeperRequest(session, plan, {
       policy: policyState.policy,
       policyHash: currentPolicyHash,
       force: forceMint,
       login: keeperLogin(config),
     });
-    if (keeper) {
-      upsertSession(runtimeState, sessionId, {
-        keeper,
-        policyHash: currentPolicyHash,
-        intentPolicyCompilerVersion: INTENT_POLICY_COMPILER_VERSION,
-        ...(isPlainObject(localPlan)
-          ? {}
-          : { plan, planCaptured: true, allowedActions: [...extractAllowedActions(plan)] }),
-      });
-    }
-    if (!keeper && revokedFor(session, plan)) {
+    if (!keeper) return false;
+    upsertSession(runtimeState, sessionId, {
+      keeper,
+      policyHash: currentPolicyHash,
+      intentPolicyCompilerVersion: INTENT_POLICY_COMPILER_VERSION,
+      ...(localPlan ? {} : { plan, planCaptured: true }),
+    });
+    return true;
+  };
+  // Asked for before anything can block the call. The keeper writes the plan it works on back into
+  // the session, so until it has the new plan it would put the replaced one back.
+  if (localPlan && asksForToken && askForToken(localPlan)) {
+    await saveRuntimeState(config.runtimeFile, runtimeState);
+  }
+
+  // --- Policy evaluation: dispatch based on enforcement engine ---
+  let policyDecision = await evaluateConfiguredPolicy(config, policyState, toolName, toolInput);
+  ctx.v1 = policyDecision;
+  const requiresUserApproval = policyDecisionRequiresApproval(policyDecision);
+  if (!policyDecision.allowed && !requiresUserApproval) {
+    return denyPreTool("policy_denied", policyDecision.reason || "ArmorClaude policy denied");
+  }
+
+  let billingNotice = "";
+  const denyIntent = shouldDeny(config) && !allowAll;
+  if (!localPlan && denyIntent && enforceIntent) {
+    return denyForPlan(
+      "intent_plan_missing",
+      `ArmorClaude intent plan missing for this session: ${toolName} is not planned.`
+    );
+  }
+  if (localPlan && denyIntent && !findPlanStepIndices(localPlan, toolName).matches.length) {
+    return denyForPlan("intent_drift", `ArmorClaude intent drift: tool not in plan (${toolName})`);
+  }
+
+  // With no token yet, the daemon's keeper mints one for the session's plan; this call decides on
+  // that plan and never waits for the mint. A session with no plan (Monitor, capture) gets a
+  // one-step plan of this call.
+  if (asksForToken) {
+    const plan =
+      localPlan ??
+      planFromCall({ toolName, toolInput, prompt: session.lastPrompt, mcpName: config.mcpName });
+    if (!localPlan) askForToken(plan);
+    if (revokedFor(session, plan)) {
       const deny = denyOrAllow(
         config,
         "intent_token_revoked",
@@ -1244,115 +1162,32 @@ async function decidePreToolUse(input, config, ctx = {}) {
       );
       if (deny) return deny;
     }
-    localPlan = plan;
-    if (session.keeper?.billing === "degraded") {
-      billingDegraded = true;
-      if (!session.billingNoticeShown) {
-        upsertSession(runtimeState, sessionId, { billingNoticeShown: true });
-        const upgradeUrl =
-          config.upgradeUrl ||
-          process.env.ARMORCLAUDE_UPGRADE_URL ||
-          "https://tools.armoriq.ai/tools/billing";
-        billingNotice =
-          `⚠ ArmorIQ Pro required for remote audit. Your policy is ` +
-          `still enforced locally (allow / deny / hold). Upgrade: ${upgradeUrl}`;
-      }
+    if (session.keeper?.billing === "degraded" && !session.billingNoticeShown) {
+      upsertSession(runtimeState, sessionId, { billingNoticeShown: true });
+      const upgradeUrl =
+        config.upgradeUrl ||
+        process.env.ARMORCLAUDE_UPGRADE_URL ||
+        "https://tools.armoriq.ai/tools/billing";
+      billingNotice =
+        `⚠ ArmorIQ Pro required for remote audit. Your policy is ` +
+        `still enforced locally (allow / deny / hold). Upgrade: ${upgradeUrl}`;
     }
   }
 
-  // Validate tool against intent token plan
-  if (intentTokenRaw) {
-    const tokenCheck = checkIntentTokenPlan({
-      intentTokenRaw,
-      toolName,
-      toolParams: toolInput,
-    });
-    if (tokenCheck.matched) {
-      tokenCheckMatched = true;
-      if (tokenCheck.blockReason && !allowAll) {
-        return tokenBlocked(config, tokenCheck);
-      }
-      localPlan = tokenCheck.plan || localPlan;
-      remoteAllowed = true;
-    }
+  const denial = planCheckDenial(tokenPlanCheck(session.intentTokenRaw), toolName);
+  if (denial && !allowAll) {
+    const blocked = await planCheckBlocked(config, denial);
+    if (blocked) return blocked;
   }
 
   // --- Expiry check ---
-  if (
-    !allowAll &&
-    Number.isFinite(localExpiresAt) &&
-    localExpiresAt > 0 &&
-    nowEpochSeconds() > localExpiresAt
-  ) {
+  if (!allowAll && session.expiresAt > 0 && nowEpochSeconds() > session.expiresAt) {
     const deny = denyOrAllow(
       config,
       "intent_token_expired",
-      "ArmorClaude intent token expired — call register_intent_plan with your current plan to refresh, then retry the tool"
+      "ArmorClaude intent token expired. Call register_intent_plan with your current plan to refresh, then retry the tool."
     );
-    if (deny) {
-      return deny;
-    }
-  }
-
-  // --- Local plan enforcement (no backend / no token) ---
-  // When a plan was registered via register_intent_plan but ArmorIQ is not
-  // configured, enforce the plan locally: tool must be in plan, and params
-  // (if declared in step.arguments) must match.
-  let localPlanMatched = false;
-  if (!intentTokenRaw && localPlan && typeof localPlan === "object") {
-    const localCheck = checkToolAgainstPlan({
-      plan: localPlan,
-      toolName,
-      toolInput,
-      strict: !!config.strictParamCheck,
-    });
-    if (localCheck.allowed) {
-      localPlanMatched = true;
-    } else {
-      if (shouldDeny(config) && !allowAll) {
-        return denyPreToolWithHint(
-          "intent_drift",
-          localCheck.reason || "ArmorClaude intent drift",
-          {
-            toolName,
-            toolInput,
-            goal: session.lastPrompt,
-            knownPlan: localPlan,
-          }
-        );
-      }
-    }
-  }
-
-  // --- Enforce intent requirement ---
-  // billingDegraded relaxes ONLY the remote-token requirement — local policy
-  // (deny/hold/allow) was already applied above and still governs the outcome.
-  if (
-    enforceIntent &&
-    !billingDegraded &&
-    !remoteAllowed &&
-    !tokenCheckMatched &&
-    !localPlanMatched
-  ) {
-    if (shouldDeny(config)) {
-      return denyPreToolWithHint(
-        "intent_plan_missing",
-        "ArmorClaude intent plan missing for this session",
-        {
-          toolName,
-          toolInput,
-          goal: session.lastPrompt,
-        }
-      );
-    }
-    const deny = denyOrAllow(
-      config,
-      "intent_plan_missing",
-      "ArmorClaude intent plan missing for this session"
-    );
-    if (deny) {
-      return deny;
-    }
+    if (deny) return deny;
   }
 
   // --- Record tool for discovery ---
@@ -1429,7 +1264,6 @@ async function handleExitPlanModeCapture(input, sessionId, config) {
         if (pinnedKeeper) session.keeper = pinnedKeeper;
         session.plan = plan;
         session.planCaptured = false;
-        session.allowedActions = Array.from(extractAllowedActions(plan));
         if (config.apiKey) {
           const policyState = await loadPolicyState(config.policyFile);
           const policyHash = computePolicyHash(policyState.policy);

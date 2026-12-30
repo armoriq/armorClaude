@@ -7,7 +7,7 @@ import { fileURLToPath } from "node:url";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StdioClientTransport } from "@modelcontextprotocol/sdk/client/stdio.js";
 import { savePolicyState } from "../scripts/lib/policy.mjs";
-import { csrgToken, startBackend, startHookSession } from "./helpers/hook-session.mjs";
+import { csrgToken, startBackend, startHookSession, waitFor } from "./helpers/hook-session.mjs";
 
 const policyServer = path.resolve(
   path.dirname(fileURLToPath(import.meta.url)),
@@ -43,6 +43,65 @@ async function trustSession(t, routes = {}) {
 
 const bash = { hook_event_name: "PreToolUse", tool_name: "Bash", tool_input: { command: "ls" } };
 
+const forbid = (tool) => ({
+  schemaVersion: "armor.policy.v1",
+  kind: "PolicyProfile",
+  metadata: { name: "one-rule", description: "" },
+  defaults: { decision: "allow", conflictResolution: "deny_overrides" },
+  statements: [
+    {
+      id: "one-rule",
+      effect: "forbid",
+      principal: { type: "agent", id: "claude-code" },
+      action: { type: "tool", eq: tool },
+      resource: { type: "workspace", scope: "current" },
+      conditions: [],
+    },
+  ],
+});
+
+async function replannedSession(t) {
+  const s = await trustSession(t, { "POST /v1/trust/reanchor": () => [503, {}] });
+  await savePolicyState(path.join(s.dataDir, "policy.json"), {
+    version: 1,
+    policy: forbid("NotebookEdit"),
+  });
+  await s.callTool("register_intent_plan", { goal: "list", steps: [{ action: "Bash" }] });
+  await s.hook(bash);
+  await s.tokenReady();
+  await s.callTool("register_intent_plan", { goal: "edit", steps: [{ action: "Edit" }] });
+  const decide = async (tool_name) =>
+    (await s.hook({ hook_event_name: "PreToolUse", tool_name, tool_input: {} }))?.hookSpecificOutput
+      ?.permissionDecision ?? "runs";
+  const sent = (route) => s.requests.filter((r) => r.route === route).length;
+  return { ...s, decide, sent };
+}
+
+for (const [blockedBy, tool] of [
+  ["the plan", "Write"],
+  ["a policy", "NotebookEdit"],
+]) {
+  // regression: #571
+  test(`a new plan is used at once and the old one is gone, also when ${blockedBy} blocks the first call`, async (t) => {
+    const s = await replannedSession(t);
+    assert.equal(await s.decide(tool), "deny");
+    assert.equal(s.record().keeper.state.plan.steps[0].action, "Edit");
+    assert.deepEqual([await s.decide("Edit"), await s.decide("Bash")], ["runs", "deny"]);
+  });
+}
+
+// regression: #571
+test("a policy change between a registration and the next call gets a new token", async (t) => {
+  const s = await replannedSession(t);
+  await savePolicyState(path.join(s.dataDir, "policy.json"), {
+    version: 2,
+    policy: forbid("Glob"),
+  });
+  await s.decide("Edit");
+  await waitFor(() => s.sent("POST /v1/tokens") === 2, 15_000, "the new mint");
+  assert.equal(s.sent("POST /v1/trust/reanchor"), 0);
+});
+
 // regression: #631
 test("a registered plan stays revoked after the policy changes", async (t) => {
   const s = await trustSession(t, {
@@ -60,11 +119,11 @@ test("a registered plan stays revoked after the policy changes", async (t) => {
     policy: {
       schemaVersion: "armor.policy.v1",
       kind: "PolicyProfile",
-      metadata: { name: "changed", description: "" },
+      metadata: { name: "one-rule", description: "" },
       defaults: { decision: "allow", conflictResolution: "deny_overrides" },
       statements: [
         {
-          id: "no-glob",
+          id: "one-rule",
           effect: "forbid",
           principal: { type: "agent", id: "claude-code" },
           action: { type: "tool", eq: "Glob" },

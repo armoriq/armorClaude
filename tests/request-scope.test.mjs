@@ -105,7 +105,7 @@ test("a session sends every ArmorIQ call only to the configured ArmorIQ origin, 
   };
   writeFileSync(
     path.join(dataDir, `pending-plan.${sessionId}.json`),
-    JSON.stringify({ sessionId, plan: revised, tokenRaw: "", allowedActions: ["bash", "read"] })
+    JSON.stringify({ sessionId, plan: revised })
   );
   await hook(bash);
   await waitFor(() => routes().has("reanchor"), 15_000, "the re-anchor");

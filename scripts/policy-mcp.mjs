@@ -4,7 +4,6 @@ import path from "node:path";
 import { z } from "zod";
 import { loadConfig } from "./lib/config.mjs";
 import { ensurePrivateDir, writeJson } from "./lib/fs-store.mjs";
-import { extractAllowedActions } from "./lib/intent.mjs";
 import { delegateSession, reanchorSession, revokeSession } from "./lib/trust-ops.mjs";
 import {
   loadRuntimeState,
@@ -13,9 +12,7 @@ import {
   getActiveSessionId,
 } from "./lib/runtime-state.mjs";
 import { INTENT_PLAN_ZOD, PLAN_STEP_SCHEMA, normalizeIntentPlan } from "./lib/intent-schema.mjs";
-import { computePolicyHash, loadPolicyState } from "./lib/policy.mjs";
-
-const INTENT_POLICY_COMPILER_VERSION = "sdk-csrg-policy-v1";
+import { loadPolicyState } from "./lib/policy.mjs";
 
 function toTextResult(text, extra = {}) {
   return {
@@ -153,22 +150,11 @@ async function run() {
       }
 
       // The daemon's keeper signs the plan in the background; the next tool call hands it over.
-      let policyHash = "";
-      try {
-        policyHash = computePolicyHash((await loadPolicyState(config.policyFile)).policy);
-      } catch {
-        /* no readable policy: the plan is recorded without a policy hash */
-      }
-
       const pendingFile = sessionId ? `pending-plan.${sessionId}.json` : "pending-plan.json";
       const pendingPath = path.join(config.dataDir, pendingFile);
       await writeJson(pendingPath, {
         sessionId: sessionId || undefined,
         plan,
-        tokenRaw: "",
-        allowedActions: Array.from(extractAllowedActions(plan)),
-        policyHash,
-        intentPolicyCompilerVersion: INTENT_POLICY_COMPILER_VERSION,
         registeredAt: Date.now(),
       });
 

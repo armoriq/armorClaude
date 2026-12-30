@@ -4,7 +4,7 @@ import { randomUUID } from "node:crypto";
 import { writeFile } from "node:fs/promises";
 import path from "node:path";
 import { savePolicyState } from "../scripts/lib/policy.mjs";
-import { startBackend, startHookSession, waitFor } from "./helpers/hook-session.mjs";
+import { csrgToken, startBackend, startHookSession, waitFor } from "./helpers/hook-session.mjs";
 
 const PLAN_ID = randomUUID();
 const PLAN = {
@@ -25,7 +25,7 @@ const statement = (id, effect, tool) => ({
 });
 
 async function enforcingSession(t, { withPlan = false } = {}) {
-  const backend = await startBackend();
+  const backend = await startBackend({ "POST /v1/tokens": () => csrgToken(PLAN_ID) });
   const session = await startHookSession(t, backend);
   await savePolicyState(path.join(session.dataDir, "policy.json"), {
     version: 1,
