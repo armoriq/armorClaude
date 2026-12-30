@@ -66,8 +66,9 @@ export function pruneSessions(runtimeState) {
     }
     const expiresAt = Number.isFinite(session.expiresAt) ? session.expiresAt : 0;
     if (expiresAt > 0 && now - expiresAt > POST_EXPIRY_GRACE_SECONDS) {
-      // The token is of no use any more. The plan, its expiry and the turn count still decide.
-      delete session.keeper;
+      // The token is of no use any more. The plan, its expiry and the turn count still decide. With no
+      // token left, a keeper record is the request for the next one.
+      if (session.intentTokenRaw) delete session.keeper;
       session.intentTokenRaw = "";
     }
   }

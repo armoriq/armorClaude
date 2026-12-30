@@ -158,6 +158,24 @@ test("a long reason from Monitor is cut by its bytes", () => {
   assert.match(row.would_be_reason, / \[cut, 2000 bytes\]$/);
 });
 
+test("a cut never leaves half of an emoji", () => {
+  for (const start of ["", "x", "xx", "xxx"]) {
+    const row = fitAuditRow({ tool: "Bash", error_message: start + "😀".repeat(2000) });
+    assert.ok(row.error_message.isWellFormed(), JSON.stringify(row.error_message.slice(-30)));
+  }
+});
+
+test("a policy record too long for the row is dropped, and the row stays", () => {
+  const record = (length) => ({ source: "org", shadow: ["x".repeat(length)] });
+  const kept = (length) =>
+    fitAuditRow({ tool: "Bash", input: { a: "x".repeat(9000), armoriq_policy: record(length) } });
+  assert.deepEqual(kept(1000).input.armoriq_policy, record(1000));
+  assert.deepEqual(
+    [kept(5000).input.truncated, kept(5000).input.armoriq_policy],
+    [true, undefined]
+  );
+});
+
 test("a call's own argument is never taken for the plugin's record, and the record survives a cut", async (t) => {
   const { backend, hook } = await startSession(t);
   const post = (tool_input) =>

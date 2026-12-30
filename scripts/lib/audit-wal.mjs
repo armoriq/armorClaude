@@ -29,9 +29,9 @@ export const loginTag = (backend, apiKey) =>
 
 export const LOGIN_TAG = /^[0-9a-f]{16}$/;
 
-const rowBytes = (row) => Buffer.byteLength(JSON.stringify(row), "utf8");
+const MAX_POLICY_BYTES = 1500;
 
-const fieldBytes = (row, field) => Buffer.byteLength(JSON.stringify(row[field] ?? null), "utf8");
+const jsonBytes = (value) => Buffer.byteLength(JSON.stringify(value), "utf8");
 
 // What a field that is too long becomes. The plugin's own records on the input stay whole.
 const CUT = {
@@ -39,7 +39,7 @@ const CUT = {
     truncated: true,
     originalBytes,
     preview,
-    ...(armoriq_policy && { armoriq_policy }),
+    ...(armoriq_policy && jsonBytes(armoriq_policy) <= MAX_POLICY_BYTES && { armoriq_policy }),
     ...(armoriq_plan && { armoriq_plan }),
   }),
   output: (_output, originalBytes, preview) => ({ truncated: true, originalBytes, preview }),
@@ -53,9 +53,9 @@ function truncateField(row, field) {
   const originalBytes = Buffer.byteLength(text, "utf8");
   let keep = text.length;
   for (;;) {
-    const preview = text.slice(0, keep);
+    const preview = text.slice(0, keep).toWellFormed();
     const next = { ...row, [field]: CUT[field](value, originalBytes, preview) };
-    const excess = rowBytes(next) - ROW_BUDGET_BYTES;
+    const excess = jsonBytes(next) - ROW_BUDGET_BYTES;
     if (excess <= 0 || keep === 0) return next;
     const bytesPerCharacter = Buffer.byteLength(JSON.stringify(preview), "utf8") / keep;
     keep = Math.max(0, keep - Math.ceil(excess / bytesPerCharacter));
@@ -65,14 +65,14 @@ function truncateField(row, field) {
 export function fitAuditRow(row) {
   const largestFirst = Object.keys(CUT)
     .filter((field) => row[field] != null)
-    .sort((a, b) => fieldBytes(row, b) - fieldBytes(row, a));
+    .sort((a, b) => jsonBytes(row[b]) - jsonBytes(row[a]));
   let fitted = row;
   for (const field of largestFirst) {
-    if (rowBytes(fitted) <= ROW_BUDGET_BYTES) return fitted;
+    if (jsonBytes(fitted) <= ROW_BUDGET_BYTES) return fitted;
     const shrunk = truncateField(fitted, field);
-    if (rowBytes(shrunk) < rowBytes(fitted)) fitted = shrunk;
+    if (jsonBytes(shrunk) < jsonBytes(fitted)) fitted = shrunk;
   }
-  const bytes = rowBytes(fitted);
+  const bytes = jsonBytes(fitted);
   if (bytes > ROW_BUDGET_BYTES) {
     throw new Error(`${row.tool} row is ${bytes} bytes after truncation, cap is ${MAX_LINE_BYTES}`);
   }
