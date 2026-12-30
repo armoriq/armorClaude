@@ -1,4 +1,10 @@
-import { normalizeToolName, nowEpochSeconds, redactSecrets, sanitizeParams } from "./common.mjs";
+import {
+  isPlainObject,
+  normalizeToolName,
+  nowEpochSeconds,
+  redactSecrets,
+  sanitizeParams,
+} from "./common.mjs";
 import {
   DECISION_CODE,
   addPromptContext,
@@ -881,7 +887,7 @@ async function decidePreToolUse(input, config, ctx = {}) {
 
   const sessionId = typeof input.session_id === "string" ? input.session_id : "";
   const toolName = typeof input.tool_name === "string" ? input.tool_name : "";
-  const toolInput = sanitizeParams(input.tool_input, config.sanitize);
+  const toolInput = isPlainObject(input.tool_input) ? input.tool_input : {};
   if (!toolName) {
     // Missing tool_name on a PreToolUse event means the payload shape is
     // unexpected. Fail-closed in enforce mode instead of silently allowing.

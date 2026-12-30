@@ -4,6 +4,7 @@ Changes to the ArmorClaude plugin, newest first. A stable install picks up code 
 
 ## [Unreleased]
 
+- fix: the PreToolUse checks run on the full tool input; only the audit row shortens it
 - feat: plans are version 2. Each step names its MCP server, its tool and every argument, as a fixed value, `{"free": null}` or `{"deferred": "step 1"}`; a step that leaves its arguments out is refused with how to fix it (#571)
 - feat: a mint and a re-anchor carry the turn and the hash of the prompt the plan was registered in, and a plan ArmorIQ refuses is reported to Claude with the reason (#571)
 - feat: a planned tool called with other arguments still runs, and its audit row names the argument in `input.armoriq_plan` (#571)

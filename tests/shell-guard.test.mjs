@@ -162,6 +162,16 @@ for (const command of DENIED) {
   });
 }
 
+// regression: armoriq/conmap-auto#3748
+for (const [what, command] of [
+  ["a write to a protected file", () => "rm ~/.armoriq/credentials.json"],
+  ["a policy command", () => "node scripts/lib/armor-policy-commands.mjs confirm"],
+]) {
+  test(`the guard denies ${what} that comes after 2,100 characters`, async () => {
+    assert.equal(await decision(`echo ${"x".repeat(2100)}; ${command()}`), "deny");
+  });
+}
+
 test("the monitor banner says tool calls are not checked against a plan", async () => {
   const out = await handleSessionStart(
     { hook_event_name: "SessionStart", session_id: "banner" },
