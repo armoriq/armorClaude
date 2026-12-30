@@ -31,14 +31,20 @@ export const LOGIN_TAG = /^[0-9a-f]{16}$/;
 
 const rowBytes = (row) => Buffer.byteLength(JSON.stringify(row), "utf8");
 
+// What the plugin adds to a row's input; it stays readable when the input is cut down.
+const ADDED_KEYS = ["armoriq_policy", "armoriq_plan"];
+
 function truncateField(row, field) {
+  const added = Object.fromEntries(
+    ADDED_KEYS.flatMap((key) => (row[field]?.[key] ? [[key, row[field][key]]] : []))
+  );
   const json = JSON.stringify(row[field]);
   const originalBytes = Buffer.byteLength(json, "utf8");
   let keep = json.length;
   for (;;) {
     const next = {
       ...row,
-      [field]: { truncated: true, originalBytes, preview: json.slice(0, keep) },
+      [field]: { truncated: true, originalBytes, preview: json.slice(0, keep), ...added },
     };
     const excess = rowBytes(next) - ROW_BUDGET_BYTES;
     if (excess <= 0 || keep === 0) return next;

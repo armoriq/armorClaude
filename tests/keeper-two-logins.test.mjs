@@ -163,6 +163,12 @@ test("a session open across a login change is minted again by the new login, nev
   assert.equal(read().keeper.state.kind, "active");
   calls.length = 0;
 
+  const holdMemo = { call: { delegationId: "deleg-1" } };
+  const own = { keeper: { ...read().keeper, holdMemo } };
+  const revised = keeperRequest(own, boundPlan("edit", ["Edit"]), { login: keeperLogin(A) });
+  assert.equal(revised.state.token.jwtToken, "jwt-A", "under A a new plan is re-anchored");
+  assert.deepEqual(revised.holdMemo, holdMemo, "a call already held keeps its approval");
+
   const samePlan = keeperRequest(read(), PLAN, { login: keeperLogin(B) });
   assert.equal(samePlan?.state.kind, "pending", "the same plan under B is minted again, not kept");
   const NEW_PLAN = boundPlan("edit a file", ["Edit"]);
@@ -285,6 +291,8 @@ test("ExitPlanMode under a new login tags the record with it and hands the old t
   await updateRuntimeLocked(A.runtimeFile, (state) => {
     state.sessions[sessionId] = {
       updatedAt: Math.floor(Date.now() / 1000),
+      lastPrompt: "edit the file",
+      turn: 3,
       keeper: keeperRequest(null, PLAN, { login: keeperLogin(A) }),
     };
   });
@@ -302,6 +310,7 @@ test("ExitPlanMode under a new login tags the record with it and hands the old t
   );
   assert.equal(read().keeper.login, keeperLogin(B));
   assert.equal(read().keeper.state.kind, "pending");
+  assert.equal(read().keeper.state.mint.trigger.turn, 3);
   assert.equal(read().intentTokenRaw, "", "A's token is not left for B's SessionEnd");
   const queued = JSON.parse(readFileSync(path.join(A.dataDir, "revoke-requests.jsonl"), "utf8"));
   assert.equal(queued.login, keeperLogin(A));

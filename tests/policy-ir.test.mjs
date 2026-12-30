@@ -8,11 +8,7 @@ import {
   parseBashCommand,
   validatePolicyIr,
 } from "../scripts/lib/policy-ir.mjs";
-import {
-  compilePolicyForSdkIntent,
-  compilePolicyIrForOpaData,
-  compileToOpaInput,
-} from "../scripts/lib/policy-compiler.mjs";
+import { compilePolicyIrForOpaData, compileToOpaInput } from "../scripts/lib/policy-compiler.mjs";
 
 function samplePolicy() {
   return {
@@ -253,20 +249,6 @@ test("compilePolicyIrForOpaData preserves default hold for OPA bundles", () => {
   policy.defaults.decision = "hold";
   const data = compilePolicyIrForOpaData(policy);
   assert.equal(data.defaults.decision, "hold");
-});
-
-test("compilePolicyForSdkIntent emits CSRG path allow and tool metadata", () => {
-  const policy = legacyRulesToPolicyIr([
-    { id: "allow-bash", action: "allow", tool: "Bash" },
-    { id: "deny-write", action: "deny", tool: "Write" },
-  ]);
-  const compiled = compilePolicyForSdkIntent(policy, "hash-123");
-  assert.deepEqual(compiled.allow, ["*"]);
-  assert.deepEqual(compiled.deny, []);
-  assert.deepEqual(compiled.allowed_tools, ["Bash"]);
-  assert.deepEqual(compiled.denied_tools, ["Write"]);
-  assert.equal(compiled.metadata.source, "armorclaude");
-  assert.equal(compiled.metadata.policyHash, "hash-123");
 });
 
 test("compileToOpaInput preserves IR statements and emits OPA clientRule envelope", () => {

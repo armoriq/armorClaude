@@ -10,6 +10,7 @@ import {
 const stated = (action, args) =>
   planFromIntent({ goal: "g", steps: [{ action, arguments: args }] }, "claude-code");
 const open = { free: null };
+const secret = "Authorization: Bearer abcdefghijklmnop";
 
 test("INTENT_PLAN_ZOD rejects empty goal", () => {
   const result = INTENT_PLAN_ZOD.safeParse({
@@ -52,6 +53,15 @@ for (const [action, args, step] of [
     { to: { deferred: "step 1" } },
     { mcp: "my_bank", tool: "send_money", arguments: { to: { deferred: "step 1" } } },
   ],
+  [
+    "mcp__web__post",
+    { path: secret, headers: [secret], note: { free: secret }, from: { deferred: secret } },
+    {
+      mcp: "web",
+      tool: "post",
+      arguments: { path: { lit: secret }, headers: open, note: open, from: { deferred: secret } },
+    },
+  ],
   ["mcp__bank__balance", {}, { mcp: "bank", tool: "balance", arguments: {} }],
   ["EnterPlanMode", {}, { tool: "EnterPlanMode", arguments: {} }],
 ]) {
@@ -88,7 +98,7 @@ test("a plan made from a call fixes each value, and leaves open what is cut or r
   const call = {
     file_path: `/${long}`,
     content: long,
-    header: "Authorization: Bearer abcdefghijklmnop",
+    header: secret,
     options: { lit: 1 },
   };
   const { steps } = planFromCall("Write", call, {

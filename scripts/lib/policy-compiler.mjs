@@ -74,33 +74,3 @@ export function compilePolicyForBundle(policy) {
 export function compilePolicyIrForOpaData(policy) {
   return compilePolicyForBundle(policy);
 }
-
-export function compilePolicyForSdkIntent(policy, policyHash = "") {
-  const ir = policyFromInput(policy);
-  const allowedTools = [];
-  const deniedTools = [];
-  for (const statement of ir.statements) {
-    const values = actionValues(statement.action);
-    if (statement.effect === "forbid") {
-      deniedTools.push(...values);
-    } else if (statement.effect === "permit" || statement.effect === "require_approval") {
-      allowedTools.push(...values);
-    }
-  }
-  return {
-    allow: ["*"],
-    deny: [],
-    allowed_tools: uniqueStrings(allowedTools),
-    denied_tools: uniqueStrings(deniedTools),
-    statements: ir.statements,
-    metadata: {
-      source: "armorclaude",
-      schemaVersion: ir.schemaVersion,
-      policyHash,
-    },
-  };
-}
-
-function uniqueStrings(values) {
-  return Array.from(new Set(values.filter((value) => typeof value === "string" && value.trim())));
-}

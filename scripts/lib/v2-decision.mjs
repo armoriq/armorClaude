@@ -385,6 +385,7 @@ export async function resolveV2Hold(config, { sessionId, toolName, toolArgs, pol
   if (answer.kind === "block") return { action: "block", reason: answer.reason || "blocked" };
   const why = {
     too_large: "ArmorIQ cannot sign this session's plan because it is too large",
+    plan_refused: `ArmorIQ refused this session's plan (${answer.path}: ${answer.message})`,
     revoked: "this session's ArmorIQ token was revoked",
     no_plan: "this session has no plan with ArmorIQ",
   }[answer.reason];

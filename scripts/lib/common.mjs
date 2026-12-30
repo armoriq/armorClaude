@@ -43,33 +43,6 @@ export function parseList(value) {
     .filter(Boolean);
 }
 
-export function isSubsetValue(candidate, target) {
-  if (candidate === undefined) {
-    return true;
-  }
-  if (candidate === null || target === null) {
-    return candidate === target;
-  }
-  if (Array.isArray(candidate)) {
-    if (!Array.isArray(target)) {
-      return false;
-    }
-    return candidate.every((value) => target.some((item) => isSubsetValue(value, item)));
-  }
-  if (isPlainObject(candidate)) {
-    if (!isPlainObject(target)) {
-      return false;
-    }
-    for (const [key, value] of Object.entries(candidate)) {
-      if (!isSubsetValue(value, target[key])) {
-        return false;
-      }
-    }
-    return true;
-  }
-  return candidate === target;
-}
-
 function sanitizeValue(value, limits, depth) {
   if (depth > limits.maxDepth) {
     return "<max-depth>";

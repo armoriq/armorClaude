@@ -22,6 +22,7 @@ const REVISED = boundPlan(
   ["Bash", { command: ls }],
   ["Read", { file_path: { lit: "/tmp/a" } }]
 );
+const TURN_2 = { turn: 2, request_sha256: "b".repeat(64) };
 
 // regression: #558
 test("the daemon's keeper mints a session a hook marked pending, and writes the token where hooks read it", async (t) => {
@@ -84,7 +85,7 @@ test("a second plan is re-anchored by the keeper with the session's token, and S
   await tokenReady();
   writeFileSync(
     path.join(dataDir, `pending-plan.${sessionId}.json`),
-    JSON.stringify({ sessionId, plan: REVISED })
+    JSON.stringify({ sessionId, plan: REVISED, trigger: TURN_2 })
   );
   await hook(bash);
   await waitFor(
@@ -145,4 +146,31 @@ test("a mint ArmorIQ refuses for a reason other than an outage is written to dae
     /InvalidTokenException: Token issuance failed: plan rejected for \[redacted\]/
   );
   assert.doesNotMatch(log(), new RegExp(API_KEY));
+});
+
+// regression: armoriq-sdk-customer-ts#864
+test("a re-anchored session keeps the trigger of the turn its plan came from, so its next refresh sends it", async (t) => {
+  const backend = await startBackend({
+    "POST /v1/tokens": () => csrgToken(randomUUID(), "jwt-session"),
+    "POST /v1/trust/reanchor": csrgReanchor,
+  });
+  const { dataDir, sessionId, hook, tokenReady } = await startHookSession(t, backend);
+  const keeper = () =>
+    JSON.parse(readFileSync(path.join(dataDir, "runtime.json"), "utf8")).sessions[sessionId].keeper;
+  const bash = { hook_event_name: "PreToolUse", tool_name: "Bash", tool_input: { command: "ls" } };
+  await hook(bash);
+  await tokenReady();
+  writeFileSync(
+    path.join(dataDir, `pending-plan.${sessionId}.json`),
+    JSON.stringify({ sessionId, plan: REVISED, trigger: TURN_2 })
+  );
+
+  await hook(bash);
+  await waitFor(
+    () => keeper()?.state?.kind === "active" && keeper().state.plan.steps.length === 2,
+    15_000,
+    "the re-anchored token"
+  );
+
+  assert.deepEqual(keeper().state.mint?.trigger, TURN_2);
 });

@@ -101,12 +101,17 @@ test("a row over the WAL cap ships with its larger field cut down and marked wit
     assert.equal(row.plan_id, PLAN_ID);
     assert.ok(Buffer.byteLength(JSON.stringify(row)) <= WAL_LINE_CAP, row.tool);
   }
-  assert.deepEqual(bash.input, { command: "cat big.log" });
+  assert.equal(bash.input.command, "cat big.log");
   assert.equal(bash.output.truncated, true);
   assert.ok(bash.output.originalBytes > 4000);
   assert.ok(bash.output.preview.startsWith('{"stdout":"xxx'));
   assert.equal(write.input.truncated, true);
   assert.ok(write.input.originalBytes > 4000);
+  assert.deepEqual(write.input.armoriq_plan, {
+    reason: "argument_not_in_plan",
+    step: 2,
+    argument: "content",
+  });
   assert.deepEqual(write.output, { filePath: "a.txt", content: big });
 });
 

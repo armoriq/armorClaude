@@ -17,13 +17,15 @@ import {
   syncActivePolicyFromBackend,
 } from "./armor-policy-commands.mjs";
 import { getTemplateNames, getTemplate } from "./policy-templates.mjs";
-import { findPlanStepIndices, planCheckDenial } from "./intent.mjs";
+import { findPlanStepIndices, planCheckDenial, planFaultOf } from "./intent.mjs";
 import {
   keeperLogin,
   keeperRequest,
   queueRevoke,
   revokeOtherLoginToken,
   revokedFor,
+  refusalFor,
+  turnTrigger,
 } from "./keeper-session.mjs";
 import { PolicyFileError, computePolicyHash, evaluatePolicy, loadPolicyState } from "./policy.mjs";
 import { normalizePolicyIr } from "./policy-ir.mjs";
@@ -208,7 +210,14 @@ function invalidateTokenOnPolicyChange(session, currentPolicyHash) {
   return true;
 }
 
-const SIGNED_STATE = ["plan", "planCaptured", "intentTokenRaw", "expiresAt", "keeper"];
+const SIGNED_STATE = [
+  "plan",
+  "planTrigger",
+  "planCaptured",
+  "intentTokenRaw",
+  "expiresAt",
+  "keeper",
+];
 
 /** Drops a plan and token of a shape ArmorIQ no longer takes; the agent registers again. */
 function dropOldPlan(session) {
@@ -218,6 +227,8 @@ function dropOldPlan(session) {
   }
   return session;
 }
+
+const tokenExpired = (session) => session?.expiresAt > 0 && nowEpochSeconds() > session.expiresAt;
 
 function denyOrAllow(config, code, reason) {
   if (shouldDeny(config)) {
@@ -621,6 +632,7 @@ async function promptSubmit(input, config) {
   const runtimeState = await loadRuntimeState(config.runtimeFile);
   upsertSession(runtimeState, sessionId, {
     lastPrompt: prompt,
+    turn: (getSession(runtimeState, sessionId)?.turn ?? 0) + 1,
     lastPromptAt: nowEpochSeconds(),
     intentRequestFailed: false,
   });
@@ -765,8 +777,13 @@ async function logShadowVerdicts(config, toolName, shadow) {
   }
 }
 
-function withPolicySource(inputs, source) {
-  return source ? { ...inputs, armoriq_policy: source } : inputs;
+function auditInput(inputs, source, plan, call) {
+  const fault = plan ? planFaultOf(plan, call) : null;
+  return {
+    ...redactSecrets(inputs),
+    ...(source && { armoriq_policy: source }),
+    ...(fault && { armoriq_plan: fault }),
+  };
 }
 
 const MONITOR_NOTE = {
@@ -810,7 +827,7 @@ async function auditBlocked(input, config, code, source, v2) {
       step_index: pickStepIndex(session.plan, call, -1),
       action: toolName,
       tool: toolName,
-      input: withPolicySource(redactSecrets(inputs), source),
+      input: auditInput(inputs, source, session.plan, call),
       output:
         source?.source === "v2"
           ? {
@@ -1068,12 +1085,17 @@ async function decidePreToolUse(input, config, ctx = {}) {
     pending = await readJson(legacyPendingPath, null);
     pendingPath = legacyPendingPath;
   }
+  let renewExpired = false;
   if (pending?.plan) {
     // A new plan on an active token is re-anchored by the daemon's keeper (keeperRequest below).
     // A plan from register_intent_plan has no token (the keeper mints), so the session's token
-    // stays until the keeper replaces it.
+    // stays until the keeper replaces it. An expired token cannot be re-anchored: it is dropped here
+    // and the plan gets a new mint.
+    renewExpired = tokenExpired(getSession(runtimeState, sessionId));
     upsertSession(runtimeState, sessionId, {
+      ...(renewExpired ? { intentTokenRaw: "", expiresAt: 0 } : {}),
       plan: pending.plan,
+      planTrigger: pending.trigger,
       planCaptured: false,
     });
     await saveRuntimeState(config.runtimeFile, runtimeState);
@@ -1093,7 +1115,7 @@ async function decidePreToolUse(input, config, ctx = {}) {
   // --- Intent token verification ---
   // Reuse the runtimeState loaded above instead of re-reading from disk.
   const session = dropOldPlan(getSession(runtimeState, sessionId)) || {};
-  let forceMint = keyChanged;
+  let forceMint = keyChanged || renewExpired;
   if (invalidateTokenOnPolicyChange(session, currentPolicyHash)) {
     debugLog(config, "Policy hash changed; discarded cached intent token for fresh verification");
     upsertSession(runtimeState, sessionId, session);
@@ -1102,9 +1124,9 @@ async function decidePreToolUse(input, config, ctx = {}) {
   const localPlan = session.plan;
   const asksForToken = config.apiKey && !(allowAll && session.intentRequestFailed);
   const askForToken = (plan) => {
+    const trigger = localPlan ? session.planTrigger : turnTrigger(session);
     const keeper = keeperRequest(session, plan, {
-      policy: policyState.policy,
-      policyHash: currentPolicyHash,
+      trigger,
       force: forceMint,
       login: keeperLogin(config),
     });
@@ -1112,7 +1134,7 @@ async function decidePreToolUse(input, config, ctx = {}) {
     upsertSession(runtimeState, sessionId, {
       keeper,
       policyHash: currentPolicyHash,
-      ...(localPlan ? {} : { plan, planCaptured: true }),
+      ...(localPlan ? {} : { plan, planTrigger: trigger, planCaptured: true }),
     });
     return true;
   };
@@ -1140,6 +1162,10 @@ async function decidePreToolUse(input, config, ctx = {}) {
       "intent_plan_missing",
       `ArmorClaude intent plan missing for this session: ${toolName} is not planned.`
     );
+  }
+  const refusal = refusalFor(session, localPlan);
+  if (refusal && denyIntent && enforceIntent) {
+    return denyForPlan("plan_refused", `ArmorIQ refused this session's plan: ${refusal}`);
   }
   if (localPlan && denyIntent && !findPlanStepIndices(localPlan, call).matches.length) {
     return denyForPlan("intent_drift", `ArmorClaude intent drift: tool not in plan (${toolName})`);
@@ -1180,7 +1206,7 @@ async function decidePreToolUse(input, config, ctx = {}) {
   }
 
   // --- Expiry check ---
-  if (!allowAll && session.expiresAt > 0 && nowEpochSeconds() > session.expiresAt) {
+  if (!allowAll && tokenExpired(session)) {
     const deny = denyOrAllow(
       config,
       "intent_token_expired",
@@ -1240,6 +1266,7 @@ async function handleExitPlanModeCapture(input, sessionId, config) {
         debugLog(config, `captured plan from ExitPlanMode: ${plan.steps.length} steps`);
 
         session.plan = plan;
+        session.planTrigger = turnTrigger(session);
         session.planCaptured = false;
         if (config.apiKey) {
           const policyState = await loadPolicyState(config.policyFile);
@@ -1249,8 +1276,7 @@ async function handleExitPlanModeCapture(input, sessionId, config) {
             session.expiresAt = 0;
           }
           const keeper = keeperRequest(session, plan, {
-            policy: policyState.policy,
-            policyHash,
+            trigger: session.planTrigger,
             login: keeperLogin(config),
           });
           if (keeper) session.keeper = keeper;
@@ -1298,7 +1324,7 @@ export async function handlePostToolUse(input, config) {
         step_index: stepIdx,
         action: toolName,
         tool: toolName,
-        input: withPolicySource(redactSecrets(inputs), policySourceOfCall),
+        input: auditInput(inputs, policySourceOfCall, session.plan, call),
         output: redactSecrets(sanitizeParams(input.tool_response, config.sanitize)),
         status: "success",
         executed_at: new Date().toISOString(),
@@ -1318,7 +1344,7 @@ export async function handlePostToolUse(input, config) {
         step_index: -1,
         action: toolName,
         tool: toolName,
-        input: withPolicySource(redactSecrets(inputs), policySourceOfCall),
+        input: auditInput(inputs, policySourceOfCall, session.plan, call),
         output: redactSecrets(sanitizeParams(input.tool_response, config.sanitize)),
         status: "success",
         executed_at: new Date().toISOString(),
@@ -1365,7 +1391,7 @@ export async function handlePostToolUseFailure(input, config) {
       step_index: stepIdx,
       action: toolName,
       tool: toolName,
-      input: withPolicySource(redactSecrets(inputs), policySourceOfCall),
+      input: auditInput(inputs, policySourceOfCall, session.plan, call),
       output: null,
       status: "failed",
       error_message: typeof input.error === "string" ? redactSecrets(input.error) : "Unknown error",
