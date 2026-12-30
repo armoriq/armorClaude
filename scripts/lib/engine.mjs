@@ -1,10 +1,4 @@
-import {
-  isPlainObject,
-  normalizeToolName,
-  nowEpochSeconds,
-  redactSecrets,
-  sanitizeParams,
-} from "./common.mjs";
+import { normalizeToolName, nowEpochSeconds, redactSecrets, sanitizeParams } from "./common.mjs";
 import {
   DECISION_CODE,
   addPromptContext,
@@ -23,19 +17,23 @@ import {
   syncActivePolicyFromBackend,
 } from "./armor-policy-commands.mjs";
 import { getTemplateNames, getTemplate } from "./policy-templates.mjs";
-import { findPlanStepIndices, planCheckDenial, planFromCall } from "./intent.mjs";
+import { findPlanStepIndices, planCheckDenial } from "./intent.mjs";
 import {
   keeperLogin,
   keeperRequest,
   queueRevoke,
   revokeOtherLoginToken,
-  pinRevokedPlan,
   revokedFor,
 } from "./keeper-session.mjs";
 import { PolicyFileError, computePolicyHash, evaluatePolicy, loadPolicyState } from "./policy.mjs";
 import { normalizePolicyIr } from "./policy-ir.mjs";
-import { INTENT_PLAN_FORMAT, INTENT_PLAN_ZOD, normalizeIntentPlan } from "./intent-schema.mjs";
-import { extractPlanJsonBlock, parsePlanFile, resolvePlanFilePath } from "./planner.mjs";
+import {
+  INTENT_PLAN_FORMAT,
+  INTENT_PLAN_ZOD,
+  planFromCall,
+  planFromIntent,
+} from "./intent-schema.mjs";
+import { extractPlanJsonBlock, resolvePlanFilePath } from "./planner.mjs";
 import { localOnly, loginEnforcement, notSignedIn, withBackendPosture } from "./config.mjs";
 import { capabilityOf } from "./backend-posture.mjs";
 import { sessionToken } from "./trust-ops.mjs";
@@ -56,7 +54,12 @@ import {
 } from "./runtime-state.mjs";
 import { sha256Hex } from "./common.mjs";
 import { invokesPolicyAdmin, isProtectedPath, writesProtectedPath } from "./shell-guard.mjs";
-import { parseToolIdentity, getMcpServerStatus, setMcpServerStatus } from "./tool-registry.mjs";
+import {
+  callOf,
+  getMcpServerStatus,
+  parseToolIdentity,
+  setMcpServerStatus,
+} from "./tool-registry.mjs";
 import {
   activeV2PolicyNames,
   decideV2,
@@ -124,8 +127,6 @@ function takePolicySource(input) {
 export function _clearToolStartTimes() {
   _toolStartTimes.clear();
 }
-
-const INTENT_POLICY_COMPILER_VERSION = "sdk-csrg-policy-v1";
 
 function shouldDeny(config) {
   return config.mode === "enforce";
@@ -207,16 +208,15 @@ function invalidateTokenOnPolicyChange(session, currentPolicyHash) {
   return true;
 }
 
-function invalidateTokenOnCompilerChange(session) {
-  const hasCachedIntentState = Boolean(
-    session?.intentTokenRaw || session?.plan || session?.expiresAt
-  );
-  if (!hasCachedIntentState) return false;
-  if (session.intentPolicyCompilerVersion === INTENT_POLICY_COMPILER_VERSION) return false;
-  session.intentTokenRaw = "";
-  session.expiresAt = 0;
-  session.intentPolicyCompilerVersion = INTENT_POLICY_COMPILER_VERSION;
-  return true;
+const SIGNED_STATE = ["plan", "planCaptured", "intentTokenRaw", "expiresAt", "keeper"];
+
+/** Drops a plan and token of a shape ArmorIQ no longer takes; the agent registers again. */
+function dropOldPlan(session) {
+  const held = [session?.plan, session?.keeper?.state?.plan].filter(Boolean);
+  if (held.some((plan) => plan.version !== "2")) {
+    for (const key of SIGNED_STATE) delete session[key];
+  }
+  return session;
 }
 
 function denyOrAllow(config, code, reason) {
@@ -355,9 +355,9 @@ function auditLink(config, sessionId, intentTokenRaw) {
   };
 }
 
-function pickStepIndex(plan, toolName, toolInput, unmatched = 0, used = new Set()) {
-  if (!plan || typeof plan !== "object") return unmatched;
-  const { matches, paramMatches } = findPlanStepIndices(plan, toolName, toolInput);
+function pickStepIndex(plan, call, unmatched = 0, used = new Set()) {
+  if (!plan) return unmatched;
+  const { matches, paramMatches } = findPlanStepIndices(plan, call);
   const unused = (indices) => indices.find((i) => !used.has(i));
   return unused(paramMatches) ?? unused(matches) ?? paramMatches[0] ?? matches[0] ?? unmatched;
 }
@@ -367,10 +367,10 @@ function auditedSteps(session, intentTokenRaw) {
   return tracker?.tokenHash === sha256Hex(intentTokenRaw) ? new Set(tracker.indices) : new Set();
 }
 
-async function claimAuditedStep(config, runtimeState, sessionId, toolName, inputs) {
+async function claimAuditedStep(config, runtimeState, sessionId, call) {
   const session = getSession(runtimeState, sessionId);
   const used = auditedSteps(session, session.intentTokenRaw);
-  const step = pickStepIndex(session.plan, toolName, inputs, null, used);
+  const step = pickStepIndex(session.plan, call, null, used);
   if (step === null) return 0;
   used.add(step);
   upsertSession(runtimeState, sessionId, {
@@ -640,10 +640,10 @@ async function promptSubmit(input, config) {
     const capture = mode === "capture";
     parts.push(
       (capture
-        ? "ArmorClaude intent capture is active. Declare your plan in this exact JSON " +
+        ? "ArmorClaude intent capture is active. Declare your plan in this JSON " +
           "shape so your tool calls are recorded against it:\n\n"
         : "ArmorClaude intent enforcement is active. Before using any tool, " +
-          "declare your plan in this exact JSON shape:\n\n") +
+          "declare your plan in this JSON shape:\n\n") +
         INTENT_PLAN_FORMAT +
         "\n\n" +
         "How to submit:\n" +
@@ -766,7 +766,7 @@ async function logShadowVerdicts(config, toolName, shadow) {
 }
 
 function withPolicySource(inputs, source) {
-  return source ? { ...(isPlainObject(inputs) ? inputs : {}), armoriq_policy: source } : inputs;
+  return source ? { ...inputs, armoriq_policy: source } : inputs;
 }
 
 const MONITOR_NOTE = {
@@ -801,11 +801,13 @@ async function auditBlocked(input, config, code, source, v2) {
   const sessionId = typeof input.session_id === "string" ? input.session_id : "";
   const toolName = typeof input.tool_name === "string" ? input.tool_name : "";
   try {
-    const session = getSession(await loadRuntimeState(config.runtimeFile), sessionId) || {};
+    const session =
+      dropOldPlan(getSession(await loadRuntimeState(config.runtimeFile), sessionId)) || {};
     const inputs = sanitizeParams(input.tool_input, config.sanitize);
+    const call = callOf(toolName, input.tool_input, config.mcpName);
     const dto = {
       ...auditLink(config, sessionId, session.intentTokenRaw || ""),
-      step_index: pickStepIndex(session.plan, toolName, inputs, -1),
+      step_index: pickStepIndex(session.plan, call, -1),
       action: toolName,
       tool: toolName,
       input: withPolicySource(redactSecrets(inputs), source),
@@ -1050,6 +1052,8 @@ async function decidePreToolUse(input, config, ctx = {}) {
     await saveRuntimeState(config.runtimeFile, runtimeState);
   }
 
+  dropOldPlan(priorSession);
+
   // --- Consume pending plan from register_intent_plan MCP tool ---
   // Always consume if a pending file exists — the MCP handler only writes
   // it when Claude has registered a NEW plan, and stale plans must be
@@ -1068,9 +1072,7 @@ async function decidePreToolUse(input, config, ctx = {}) {
     // A new plan on an active token is re-anchored by the daemon's keeper (keeperRequest below).
     // A plan from register_intent_plan has no token (the keeper mints), so the session's token
     // stays until the keeper replaces it.
-    const pinnedKeeper = pinRevokedPlan(getSession(runtimeState, sessionId));
     upsertSession(runtimeState, sessionId, {
-      ...(pinnedKeeper ? { keeper: pinnedKeeper } : {}),
       plan: pending.plan,
       planCaptured: false,
     });
@@ -1090,13 +1092,8 @@ async function decidePreToolUse(input, config, ctx = {}) {
 
   // --- Intent token verification ---
   // Reuse the runtimeState loaded above instead of re-reading from disk.
-  const session = getSession(runtimeState, sessionId) || {};
+  const session = dropOldPlan(getSession(runtimeState, sessionId)) || {};
   let forceMint = keyChanged;
-  if (invalidateTokenOnCompilerChange(session)) {
-    debugLog(config, "Intent policy compiler changed; discarded cached intent token");
-    upsertSession(runtimeState, sessionId, session);
-    forceMint = true;
-  }
   if (invalidateTokenOnPolicyChange(session, currentPolicyHash)) {
     debugLog(config, "Policy hash changed; discarded cached intent token for fresh verification");
     upsertSession(runtimeState, sessionId, session);
@@ -1115,7 +1112,6 @@ async function decidePreToolUse(input, config, ctx = {}) {
     upsertSession(runtimeState, sessionId, {
       keeper,
       policyHash: currentPolicyHash,
-      intentPolicyCompilerVersion: INTENT_POLICY_COMPILER_VERSION,
       ...(localPlan ? {} : { plan, planCaptured: true }),
     });
     return true;
@@ -1135,6 +1131,9 @@ async function decidePreToolUse(input, config, ctx = {}) {
   }
 
   let billingNotice = "";
+
+  // The plan decides on the tool alone; an argument it does not allow is recorded with the audit row.
+  const call = callOf(toolName, input.tool_input, config.mcpName);
   const denyIntent = shouldDeny(config) && !allowAll;
   if (!localPlan && denyIntent && enforceIntent) {
     return denyForPlan(
@@ -1142,7 +1141,7 @@ async function decidePreToolUse(input, config, ctx = {}) {
       `ArmorClaude intent plan missing for this session: ${toolName} is not planned.`
     );
   }
-  if (localPlan && denyIntent && !findPlanStepIndices(localPlan, toolName).matches.length) {
+  if (localPlan && denyIntent && !findPlanStepIndices(localPlan, call).matches.length) {
     return denyForPlan("intent_drift", `ArmorClaude intent drift: tool not in plan (${toolName})`);
   }
 
@@ -1152,7 +1151,7 @@ async function decidePreToolUse(input, config, ctx = {}) {
   if (asksForToken) {
     const plan =
       localPlan ??
-      planFromCall({ toolName, toolInput, prompt: session.lastPrompt, mcpName: config.mcpName });
+      planFromCall(toolName, input.tool_input, { ...config, goal: session.lastPrompt });
     if (!localPlan) askForToken(plan);
     if (revokedFor(session, plan)) {
       const deny = denyOrAllow(
@@ -1227,41 +1226,19 @@ async function decidePreToolUse(input, config, ctx = {}) {
 
 async function handleExitPlanModeCapture(input, sessionId, config) {
   const runtimeState = await loadRuntimeState(config.runtimeFile);
-  const session = getSession(runtimeState, sessionId) || {};
+  const session = dropOldPlan(getSession(runtimeState, sessionId)) || {};
 
   try {
     const planFilePath = resolvePlanFilePath(input);
     if (planFilePath) {
-      // Prefer structured JSON block (from the directive) over heuristic parsing
       const { readFile } = await import("node:fs/promises");
-      let plan = null;
-      try {
-        const content = await readFile(planFilePath, "utf8");
-        const jsonBlock = extractPlanJsonBlock(content);
-        if (jsonBlock) {
-          const parsed = INTENT_PLAN_ZOD.safeParse(jsonBlock);
-          if (parsed.success) {
-            plan = normalizeIntentPlan(parsed.data);
-            plan.metadata.source = "plan-file-json";
-          }
-        }
-      } catch {
-        /* fall through to heuristic */
-      }
+      const content = await readFile(planFilePath, "utf8");
+      const parsed = INTENT_PLAN_ZOD.safeParse(extractPlanJsonBlock(content));
+      const stated = parsed.success && planFromIntent(parsed.data, config.mcpName);
+      if (stated.ok) {
+        const { plan } = stated;
+        debugLog(config, `captured plan from ExitPlanMode: ${plan.steps.length} steps`);
 
-      // Fallback: heuristic markdown parsing
-      if (!plan) {
-        plan = await parsePlanFile(planFilePath);
-      }
-
-      if (plan && plan.steps.length > 0) {
-        debugLog(
-          config,
-          `captured plan from ExitPlanMode: ${plan.steps.length} steps (${plan.metadata?.source || "heuristic"})`
-        );
-
-        const pinnedKeeper = pinRevokedPlan(session);
-        if (pinnedKeeper) session.keeper = pinnedKeeper;
         session.plan = plan;
         session.planCaptured = false;
         if (config.apiKey) {
@@ -1278,7 +1255,6 @@ async function handleExitPlanModeCapture(input, sessionId, config) {
           });
           if (keeper) session.keeper = keeper;
           session.policyHash = policyHash;
-          session.intentPolicyCompilerVersion = INTENT_POLICY_COMPILER_VERSION;
         }
         upsertSession(runtimeState, sessionId, session);
 
@@ -1307,7 +1283,8 @@ export async function handlePostToolUse(input, config) {
 
   try {
     const runtimeState = await loadRuntimeState(config.runtimeFile);
-    const session = getSession(runtimeState, sessionId) || {};
+    const session = dropOldPlan(getSession(runtimeState, sessionId)) || {};
+    const call = callOf(toolName, input.tool_input, config.mcpName);
 
     const intentTokenRaw = session.intentTokenRaw || "";
     const inputs = sanitizeParams(input.tool_input, config.sanitize);
@@ -1315,7 +1292,7 @@ export async function handlePostToolUse(input, config) {
 
     let dto;
     if (intentTokenRaw) {
-      const stepIdx = await claimAuditedStep(config, runtimeState, sessionId, toolName, inputs);
+      const stepIdx = await claimAuditedStep(config, runtimeState, sessionId, call);
       dto = {
         ...auditLink(config, sessionId, intentTokenRaw),
         step_index: stepIdx,
@@ -1373,7 +1350,8 @@ export async function handlePostToolUseFailure(input, config) {
 
   try {
     const runtimeState = await loadRuntimeState(config.runtimeFile);
-    const session = getSession(runtimeState, sessionId) || {};
+    const session = dropOldPlan(getSession(runtimeState, sessionId)) || {};
+    const call = callOf(toolName, input.tool_input, config.mcpName);
 
     const intentTokenRaw = session.intentTokenRaw || "";
     const wouldBe = config.orgMonitor ? await takeWouldBe(config.dataDir, input) : null;
@@ -1381,7 +1359,7 @@ export async function handlePostToolUseFailure(input, config) {
 
     const inputs = sanitizeParams(input.tool_input, config.sanitize);
     const used = auditedSteps(session, intentTokenRaw);
-    const stepIdx = intentTokenRaw ? pickStepIndex(session.plan, toolName, inputs, 0, used) : -1;
+    const stepIdx = intentTokenRaw ? pickStepIndex(session.plan, call, 0, used) : -1;
     const dto = {
       ...auditLink(config, sessionId, intentTokenRaw),
       step_index: stepIdx,

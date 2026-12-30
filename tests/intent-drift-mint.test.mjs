@@ -1,4 +1,5 @@
 import test from "node:test";
+import { boundPlan } from "./helpers/hook-session.mjs";
 import { NO_V2_POLICY_BACKEND } from "./helpers/v2-bundle.mjs";
 import assert from "node:assert/strict";
 import { mkdtemp } from "node:fs/promises";
@@ -68,7 +69,7 @@ test("off-plan tool is denied instead of minting a plan around itself", async ()
   await writeJson(config.runtimeFile, {
     sessions: {
       s1: {
-        plan: { steps: [{ action: "Read" }], metadata: { goal: "read the readme" } },
+        plan: boundPlan("read the readme", ["Read"]),
         updatedAt: Math.floor(Date.now() / 1000),
       },
     },
@@ -98,7 +99,7 @@ test("registered plan survives an off-plan call", async () => {
   await writeJson(config.runtimeFile, {
     sessions: {
       s1: {
-        plan: { steps: [{ action: "Read" }], metadata: { goal: "read the readme" } },
+        plan: boundPlan("read the readme", ["Read"]),
         updatedAt: Math.floor(Date.now() / 1000),
       },
     },
@@ -118,7 +119,7 @@ test("registered plan survives an off-plan call", async () => {
   const runtime = await readJson(config.runtimeFile);
   const steps = runtime?.sessions?.s1?.plan?.steps || [];
   assert.deepEqual(
-    steps.map((s) => s.action),
+    steps.map((s) => s.tool),
     ["Read"],
     "the registered plan must not be replaced by the rejected tool call"
   );
@@ -154,7 +155,7 @@ test("monitor mode still reports but does not block", async () => {
   await writeJson(config.runtimeFile, {
     sessions: {
       s1: {
-        plan: { steps: [{ action: "Read" }], metadata: { goal: "read the readme" } },
+        plan: boundPlan("read the readme", ["Read"]),
         updatedAt: Math.floor(Date.now() / 1000),
       },
     },

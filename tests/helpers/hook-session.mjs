@@ -132,6 +132,21 @@ export async function startHookSession(t, backend, extraEnv = {}) {
   return { env, dataDir, sessionId, hook, tokenReady };
 }
 
+/** A version 2 plan; each step is [tool, arguments as bindings, mcp]. */
+export const boundPlan = (goal, ...steps) => ({
+  version: "2",
+  goal,
+  steps: steps.map(([tool, args = {}, mcp = "claude-code"]) => ({ tool, mcp, arguments: args })),
+});
+
+/** CSRG's /v1/trust/reanchor answer: a delta that signs the trigger it was sent. */
+export function csrgReanchor(body) {
+  const { turn, request_sha256: req } = body.trigger;
+  const claims = { change: { class: ["added"] }, trigger: { turn, req } };
+  const signed = Buffer.from(JSON.stringify(claims)).toString("base64url");
+  return [200, { trustId: randomUUID(), delta: `e30.${signed}.sig`, plan_hash: "h2" }];
+}
+
 /** CSRG's /v1/tokens answer for a minted plan, as the daemon's keeper receives it. */
 export function csrgToken(planId, jwt = `jwt-${planId}`) {
   return [

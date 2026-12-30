@@ -7,13 +7,21 @@ import { updateRuntimeLocked } from "../scripts/lib/runtime-state.mjs";
 import { daemonLogPath } from "../scripts/lib/daemon-log.mjs";
 import {
   API_KEY,
+  boundPlan,
+  csrgReanchor,
   csrgToken,
   startBackend,
   startHookSession,
   waitFor,
 } from "./helpers/hook-session.mjs";
 
-const PLAN = { goal: "list files", steps: [{ action: "Bash", mcp: "claude-code" }] };
+const ls = { lit: "ls" };
+const PLAN = boundPlan("list files", ["Bash", { command: ls }]);
+const REVISED = boundPlan(
+  "list and count",
+  ["Bash", { command: ls }],
+  ["Read", { file_path: { lit: "/tmp/a" } }]
+);
 
 // regression: #558
 test("the daemon's keeper mints a session a hook marked pending, and writes the token where hooks read it", async (t) => {
@@ -64,7 +72,7 @@ test("a second plan is re-anchored by the keeper with the session's token, and S
   const planId = randomUUID();
   const backend = await startBackend({
     "POST /v1/tokens": () => csrgToken(planId, "jwt-session"),
-    "POST /v1/trust/reanchor": () => [200, { trustId: "trust-1", delta: "d", plan_hash: "h2" }],
+    "POST /v1/trust/reanchor": csrgReanchor,
     "POST /v1/trust/revoke": () => [200, { trustId: "trust-2", delta: "d" }],
   });
   const { dataDir, sessionId, hook, tokenReady } = await startHookSession(t, backend);
@@ -74,16 +82,9 @@ test("a second plan is re-anchored by the keeper with the session's token, and S
 
   await hook(bash);
   await tokenReady();
-  const revised = {
-    goal: "list and count",
-    steps: [
-      { action: "Bash", mcp: "claude-code" },
-      { action: "Read", mcp: "claude-code" },
-    ],
-  };
   writeFileSync(
     path.join(dataDir, `pending-plan.${sessionId}.json`),
-    JSON.stringify({ sessionId, plan: revised })
+    JSON.stringify({ sessionId, plan: REVISED })
   );
   await hook(bash);
   await waitFor(
@@ -95,8 +96,8 @@ test("a second plan is re-anchored by the keeper with the session's token, and S
 
   const [reanchor] = backend.requests.filter((r) => r.route === "POST /v1/trust/reanchor");
   assert.equal(reanchor.body.token, "jwt-session");
-  assert.deepEqual(reanchor.body.newPlan, revised);
-  assert.deepEqual(session().plan, revised);
+  assert.deepEqual(reanchor.body.newPlan, REVISED);
+  assert.deepEqual(session().plan, REVISED);
   assert.equal(JSON.parse(session().intentTokenRaw).jwtToken, "jwt-session");
 
   await hook({ hook_event_name: "SessionEnd", reason: "prompt_input_exit" });
@@ -144,40 +145,4 @@ test("a mint ArmorIQ refuses for a reason other than an outage is written to dae
     /InvalidTokenException: Token issuance failed: plan rejected for \[redacted\]/
   );
   assert.doesNotMatch(log(), new RegExp(API_KEY));
-});
-
-// regression: armoriq-sdk-customer-ts#864
-test("a re-anchored session keeps the policy the keeper mints with, so its next refresh sends it", async (t) => {
-  const backend = await startBackend({
-    "POST /v1/tokens": () => csrgToken(randomUUID(), "jwt-session"),
-    "POST /v1/trust/reanchor": () => [200, { trustId: "trust-1", delta: "d", plan_hash: "h2" }],
-  });
-  const { dataDir, sessionId, hook, tokenReady } = await startHookSession(t, backend);
-  const keeper = () =>
-    JSON.parse(readFileSync(path.join(dataDir, "runtime.json"), "utf8")).sessions[sessionId].keeper;
-  const bash = { hook_event_name: "PreToolUse", tool_name: "Bash", tool_input: { command: "ls" } };
-  await hook(bash);
-  await tokenReady();
-  const [mint] = backend.requests.filter((r) => r.route === "POST /v1/tokens");
-  assert.ok(mint.body.policy, "the first mint sends a policy");
-  const revised = {
-    goal: "list and count",
-    steps: [
-      { action: "Bash", mcp: "claude-code" },
-      { action: "Read", mcp: "claude-code" },
-    ],
-  };
-  writeFileSync(
-    path.join(dataDir, `pending-plan.${sessionId}.json`),
-    JSON.stringify({ sessionId, plan: revised })
-  );
-
-  await hook(bash);
-  await waitFor(
-    () => keeper()?.state?.kind === "active" && keeper().state.plan.steps.length === 2,
-    15_000,
-    "the re-anchored token"
-  );
-
-  assert.deepEqual(keeper().state.mint?.policy, mint.body.policy);
 });

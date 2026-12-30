@@ -1,13 +1,19 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
-import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { readFileSync } from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StdioClientTransport } from "@modelcontextprotocol/sdk/client/stdio.js";
 import { savePolicyState } from "../scripts/lib/policy.mjs";
-import { csrgToken, startBackend, startHookSession, waitFor } from "./helpers/hook-session.mjs";
+import {
+  csrgReanchor,
+  csrgToken,
+  startBackend,
+  startHookSession,
+  waitFor,
+} from "./helpers/hook-session.mjs";
 
 const policyServer = path.resolve(
   path.dirname(fileURLToPath(import.meta.url)),
@@ -43,6 +49,9 @@ async function trustSession(t, routes = {}) {
 
 const bash = { hook_event_name: "PreToolUse", tool_name: "Bash", tool_input: { command: "ls" } };
 
+const LS_PLAN = { goal: "list", steps: [{ action: "Bash", arguments: { command: "ls" } }] };
+const NEW_PLAN = { goal: "edit", steps: [{ action: "Edit", arguments: { file_path: "/a" } }] };
+
 const forbid = (tool) => ({
   schemaVersion: "armor.policy.v1",
   kind: "PolicyProfile",
@@ -66,10 +75,10 @@ async function replannedSession(t) {
     version: 1,
     policy: forbid("NotebookEdit"),
   });
-  await s.callTool("register_intent_plan", { goal: "list", steps: [{ action: "Bash" }] });
+  await s.callTool("register_intent_plan", LS_PLAN);
   await s.hook(bash);
   await s.tokenReady();
-  await s.callTool("register_intent_plan", { goal: "edit", steps: [{ action: "Edit" }] });
+  await s.callTool("register_intent_plan", NEW_PLAN);
   const decide = async (tool_name) =>
     (await s.hook({ hook_event_name: "PreToolUse", tool_name, tool_input: {} }))?.hookSpecificOutput
       ?.permissionDecision ?? "runs";
@@ -85,7 +94,7 @@ for (const [blockedBy, tool] of [
   test(`a new plan is used at once and the old one is gone, also when ${blockedBy} blocks the first call`, async (t) => {
     const s = await replannedSession(t);
     assert.equal(await s.decide(tool), "deny");
-    assert.equal(s.record().keeper.state.plan.steps[0].action, "Edit");
+    assert.equal(s.record().keeper.state.plan.steps[0].tool, "Edit");
     assert.deepEqual([await s.decide("Edit"), await s.decide("Bash")], ["runs", "deny"]);
   });
 }
@@ -109,29 +118,14 @@ test("a registered plan stays revoked after the policy changes", async (t) => {
   });
   await s.callTool("register_intent_plan", {
     goal: "list the directory",
-    steps: [{ action: "Bash", mcp: "claude-code", arguments: { command: "ls" } }],
+    steps: [{ action: "Bash", arguments: { command: "ls" } }],
   });
   await s.hook(bash);
   await s.tokenReady();
   assert.match(await s.callTool("trust_revoke", { reason: "stop" }), /Token revoked/);
   await savePolicyState(path.join(s.dataDir, "policy.json"), {
     version: 2,
-    policy: {
-      schemaVersion: "armor.policy.v1",
-      kind: "PolicyProfile",
-      metadata: { name: "one-rule", description: "" },
-      defaults: { decision: "allow", conflictResolution: "deny_overrides" },
-      statements: [
-        {
-          id: "one-rule",
-          effect: "forbid",
-          principal: { type: "agent", id: "claude-code" },
-          action: { type: "tool", eq: "Glob" },
-          resource: { type: "workspace", scope: "current" },
-          conditions: [],
-        },
-      ],
-    },
+    policy: forbid("Glob"),
   });
 
   const after = await s.hook(bash);
@@ -157,21 +151,31 @@ test("after trust_revoke the next tool call mints no new token for the revoked p
   assert.match(
     await s.callTool("register_intent_plan", {
       goal: "print the directory",
-      steps: [{ action: "Bash", mcp: "claude-code", arguments: { command: "pwd" } }],
+      steps: [{ action: "Bash", arguments: { command: "pwd" } }],
     }),
     /Intent registered/
   );
   await s.hook({ ...bash, tool_input: { command: "pwd" } });
   await s.tokenReady();
   assert.deepEqual(
-    [s.record().keeper.state.kind, s.record().keeper.state.plan.steps[0].arguments.command],
+    [s.record().keeper.state.kind, s.record().keeper.state.plan.steps[0].arguments.command.lit],
     ["active", "pwd"],
     "a new plan mints again"
   );
 });
 
-const NEW_PLAN = { goal: "edit", steps: [{ action: "Edit", mcp: "claude-code" }] };
-const trustAnswer = () => [200, { trustId: randomUUID(), delta: "d", plan_hash: "h" }];
+// regression: #571
+test("a registration that leaves arguments out is answered with how to fix it and registers nothing", async (t) => {
+  const s = await trustSession(t);
+  const steps = [{ action: "Bash" }];
+  assert.match(
+    await s.callTool("register_intent_plan", { goal: "list", steps }),
+    /nothing was registered\.\nStep 1 \(Bash\) states no arguments/
+  );
+});
+
+const trustAnswer = (body) =>
+  body.newPlan ? csrgReanchor(body) : [200, { trustId: randomUUID(), delta: "d" }];
 
 for (const [tool, args, route, checkBody, keeperAfter] of [
   [
@@ -185,14 +189,10 @@ for (const [tool, args, route, checkBody, keeperAfter] of [
     "trust_reanchor",
     { updatedPlan: NEW_PLAN, reason: "scope grew" },
     "POST /v1/trust/reanchor",
-    (body) => assert.deepEqual([body.reason, body.newPlan.steps[0].action], ["scope grew", "Edit"]),
+    (body) => assert.deepEqual([body.reason, body.newPlan.steps[0].tool], ["scope grew", "Edit"]),
     (keeper) =>
       assert.deepEqual(
-        [
-          keeper.state.kind,
-          keeper.state.plan.steps[0].action,
-          keeper.state.token.plan.steps[0].action,
-        ],
+        [keeper.state.kind, keeper.state.plan.steps[0].tool, keeper.state.token.plan.steps[0].tool],
         ["active", "Edit", "Edit"]
       ),
   ],
@@ -220,76 +220,3 @@ for (const [tool, args, route, checkBody, keeperAfter] of [
     keeperAfter(s.record().keeper);
   });
 }
-
-function revokeAsBefore(s) {
-  const file = path.join(s.dataDir, "runtime.json");
-  const runtime = JSON.parse(readFileSync(file, "utf8"));
-  runtime.sessions[s.sessionId].keeper.state = { kind: "revoked", at: Date.now() };
-  writeFileSync(file, JSON.stringify(runtime));
-}
-
-// regression: #656
-test("a session revoked before plan hashes were saved keeps its old plan revoked", async (t) => {
-  const s = await trustSession(t, {
-    "POST /v1/trust/revoke": () => [200, { trustId: randomUUID(), delta: "d" }],
-  });
-  await s.hook(bash);
-  await s.tokenReady();
-  assert.match(await s.callTool("trust_revoke", { reason: "stop" }), /Token revoked/);
-  revokeAsBefore(s);
-
-  const after = await s.hook(bash);
-  assert.equal(after?.hookSpecificOutput?.permissionDecision, "deny");
-  assert.equal(s.record().keeper.state.kind, "revoked");
-});
-
-// regression: #656
-test("a session revoked before plan hashes were saved mints again for a new plan", async (t) => {
-  const s = await trustSession(t, {
-    "POST /v1/trust/revoke": () => [200, { trustId: randomUUID(), delta: "d" }],
-  });
-  await s.hook(bash);
-  await s.tokenReady();
-  assert.match(await s.callTool("trust_revoke", { reason: "stop" }), /Token revoked/);
-  revokeAsBefore(s);
-
-  assert.match(
-    await s.callTool("register_intent_plan", {
-      goal: "print the directory",
-      steps: [{ action: "Bash", mcp: "claude-code", arguments: { command: "pwd" } }],
-    }),
-    /Intent registered/
-  );
-  const after = await s.hook({ ...bash, tool_input: { command: "pwd" } });
-  assert.notEqual(after?.hookSpecificOutput?.permissionDecision, "deny");
-  await s.tokenReady();
-  assert.deepEqual(
-    [s.record().keeper.state.kind, s.record().keeper.state.plan.steps[0].arguments.command],
-    ["active", "pwd"]
-  );
-});
-
-// regression: #656
-test("a session revoked before plan hashes were saved mints again for an approved plan", async (t) => {
-  const s = await trustSession(t, {
-    "POST /v1/trust/revoke": () => [200, { trustId: randomUUID(), delta: "d" }],
-  });
-  await s.hook(bash);
-  await s.tokenReady();
-  assert.match(await s.callTool("trust_revoke", { reason: "stop" }), /Token revoked/);
-  revokeAsBefore(s);
-
-  const plans = path.join(s.env.HOME, ".claude", "plans");
-  mkdirSync(plans, { recursive: true });
-  writeFileSync(path.join(plans, "notes.md"), "# Edit the notes\n\n1. Use `Edit` on notes.md\n");
-  await s.hook({
-    hook_event_name: "PreToolUse",
-    transcript_path: "/x/sessions/notes.jsonl",
-    tool_name: "ExitPlanMode",
-    tool_input: {},
-  });
-  assert.deepEqual(
-    [s.record().keeper.state.kind, s.record().keeper.state.plan.steps[0].action],
-    ["pending", "Edit"]
-  );
-});

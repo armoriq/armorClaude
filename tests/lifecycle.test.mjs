@@ -19,6 +19,7 @@ import {
 } from "../scripts/lib/runtime-state.mjs";
 import { savePolicyState } from "../scripts/lib/policy.mjs";
 import { loginTag } from "../scripts/lib/audit-wal.mjs";
+import { boundPlan } from "./helpers/hook-session.mjs";
 
 // A hook never sends audit itself: it appends to the login's queue, which the daemon drains.
 const queuedRows = (config) =>
@@ -293,7 +294,7 @@ test("ArmorClaude's own MCP tools are never drift-blocked (deadlock prevention)"
   const priorState = await loadRuntimeState(config.runtimeFile);
   upsertSession(priorState, "sess-deadlock-1", {
     intentTokenRaw: JSON.stringify({ tokenId: "tok_x" }),
-    plan: { goal: "narrow", steps: [{ action: "Read" }] },
+    plan: boundPlan("narrow", ["Read"]),
     expiresAt: Math.floor(Date.now() / 1000) + 3600,
   });
   await saveRuntimeState(config.runtimeFile, priorState);

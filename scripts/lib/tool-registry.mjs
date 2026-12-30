@@ -1,3 +1,5 @@
+import { isPlainObject } from "./common.mjs";
+
 // Claude Code ends the server name at the first "__"; one "_" can be part of it.
 const MCP_PATTERN = /^mcp__(.+?)__(.+)$/i;
 const PLUGIN_MCP_PATTERN = /^mcp__plugin_([^_]+)_(.+?)__(.+)$/i;
@@ -40,6 +42,19 @@ export function parseToolIdentity(toolName) {
 
   return { category: "builtin", toolName, serverName: "" };
 }
+
+/** The server and tool a plan step and ArmorIQ's check name this tool by; a built-in is under `mcpName`. */
+export function toolPair(toolName, mcpName) {
+  const identity = parseToolIdentity(toolName);
+  return identity.category === "external-mcp" || identity.category === "plugin-mcp"
+    ? { mcp: identity.serverName, tool: identity.toolName }
+    : { mcp: mcpName, tool: toolName };
+}
+
+export const callOf = (toolName, toolInput, mcpName) => ({
+  ...toolPair(toolName, mcpName),
+  arguments: isPlainObject(toolInput) ? toolInput : {},
+});
 
 export function getMcpRegistry(runtimeState) {
   if (!runtimeState.mcpRegistry || typeof runtimeState.mcpRegistry !== "object") {

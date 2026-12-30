@@ -5,7 +5,7 @@ import { shellPathOperands } from "./shell-guard.mjs";
 import { isPlainObject, normalizeToolName } from "./common.mjs";
 import { edgeFor, plugin } from "./edge.mjs";
 import { runtimeSessionStore } from "./session-store.mjs";
-import { parseToolIdentity } from "./tool-registry.mjs";
+import { callOf, toolPair } from "./tool-registry.mjs";
 import { loginCommand, statusCommand } from "./config.mjs";
 import {
   UNREACHABLE_FOR_MS,
@@ -34,11 +34,8 @@ async function currentRead(config, store, agentId) {
 }
 
 export function v2Call(toolName) {
-  const identity = parseToolIdentity(toolName);
-  const mcp = identity.category === "external-mcp" || identity.category === "plugin-mcp";
-  return mcp
-    ? { tool: identity.toolName, mcpServer: identity.serverName }
-    : { tool: toolName, mcpServer: undefined };
+  const { mcp, tool } = toolPair(toolName);
+  return { tool, mcpServer: mcp };
 }
 
 export function unreachableReason(config, toolName) {
@@ -370,13 +367,10 @@ export async function resolveV2Hold(config, { sessionId, toolName, toolArgs, pol
   const policy = policyName ? ` "${policyName}"` : "";
   const edge = edgeFor(config, { inProcessHook: true });
   if (edge.kind !== "ready") return { action: "block", reason: signedOutReason(config) };
-  const { tool, mcpServer } = v2Call(toolName);
   let answer;
   try {
     answer = await plugin().checkHeldCall(edge, runtimeSessionStore(config), sessionId, {
-      mcp: mcpServer ?? config.mcpName,
-      tool,
-      arguments: isPlainObject(toolArgs) ? toolArgs : {},
+      ...callOf(toolName, toolArgs, config.mcpName),
       userEmail: config.userEmail || undefined,
       agentId: config.agentId,
     });

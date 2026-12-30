@@ -5,7 +5,13 @@ import { existsSync } from "node:fs";
 import { writeFile } from "node:fs/promises";
 import path from "node:path";
 import { computePolicyHash, loadPolicyState, savePolicyState } from "../scripts/lib/policy.mjs";
-import { csrgToken, startBackend, startHookSession, waitFor } from "./helpers/hook-session.mjs";
+import {
+  boundPlan,
+  csrgToken,
+  startBackend,
+  startHookSession,
+  waitFor,
+} from "./helpers/hook-session.mjs";
 
 function tokenRoute(planId) {
   return { "POST /v1/tokens": () => csrgToken(planId) };
@@ -32,7 +38,7 @@ test("with no confirmed policy, intent is captured: directive, plan, token and p
   await tokenReady();
   const tokenRequests = backend.requests.filter((r) => r.route === "POST /v1/tokens");
   assert.equal(tokenRequests.length, 1);
-  assert.equal(tokenRequests[0].body.plan.steps[0].action, "Bash");
+  assert.equal(tokenRequests[0].body.plan.steps[0].tool, "Bash");
   await hook({ hook_event_name: "PostToolUse", ...list, tool_response: { stdout: "a\n" } });
 
   const offPlan = { tool_name: "Write", tool_input: { file_path: "notes.txt", content: "hi" } };
@@ -52,7 +58,7 @@ test("with no confirmed policy, intent is captured: directive, plan, token and p
 test("under an all-allow policy an expired intent token that cannot be refreshed does not block the tool (#294)", async (t) => {
   const backend = await startBackend({ "POST /v1/tokens": () => [500, { message: "down" }] });
   const { dataDir, sessionId, hook } = await startHookSession(t, backend);
-  const plan = { goal: "list", steps: [{ action: "Bash", mcp: "claude-code" }] };
+  const plan = boundPlan("list", ["Bash"]);
   const { policy } = await loadPolicyState(path.join(dataDir, "policy.json"));
   await writeFile(
     path.join(dataDir, "runtime.json"),
@@ -63,7 +69,6 @@ test("under an all-allow policy an expired intent token that cannot be refreshed
           plan,
           expiresAt: Math.floor(Date.now() / 1000) - 60,
           policyHash: computePolicyHash(policy),
-          intentPolicyCompilerVersion: "sdk-csrg-policy-v1",
         },
       },
     })

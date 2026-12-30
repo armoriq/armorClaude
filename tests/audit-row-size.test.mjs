@@ -4,18 +4,11 @@ import { randomUUID } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { writeFile } from "node:fs/promises";
 import path from "node:path";
-import { startBackend, startHookSession, waitFor } from "./helpers/hook-session.mjs";
+import { boundPlan, startBackend, startHookSession, waitFor } from "./helpers/hook-session.mjs";
 
 const WAL_LINE_CAP = 4000;
 const PLAN_ID = randomUUID();
-const PLAN = {
-  goal: "inspect the repo",
-  steps: [
-    { action: "Read", mcp: "claude-code" },
-    { action: "Bash", mcp: "claude-code" },
-    { action: "Write", mcp: "claude-code" },
-  ],
-};
+const PLAN = boundPlan("inspect the repo", ["Read"], ["Bash"], ["Write"]);
 
 function sdkIntentToken() {
   const jwtToken = `eyJhbGciOiJFUzI1NiJ9.${"a".repeat(24_000)}.sig`;

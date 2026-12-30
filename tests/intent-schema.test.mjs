@@ -3,19 +3,13 @@ import assert from "node:assert/strict";
 import {
   INTENT_PLAN_ZOD,
   INTENT_PLAN_FORMAT,
-  normalizeIntentPlan,
+  planFromCall,
+  planFromIntent,
 } from "../scripts/lib/intent-schema.mjs";
 
-test("INTENT_PLAN_ZOD accepts valid plan", () => {
-  const result = INTENT_PLAN_ZOD.safeParse({
-    goal: "Read and summarize",
-    steps: [
-      { action: "Read", description: "Read the file" },
-      { action: "Edit", description: "Edit it", arguments: { file_path: "a.txt" } },
-    ],
-  });
-  assert.ok(result.success);
-});
+const stated = (action, args) =>
+  planFromIntent({ goal: "g", steps: [{ action, arguments: args }] }, "claude-code");
+const open = { free: null };
 
 test("INTENT_PLAN_ZOD rejects empty goal", () => {
   const result = INTENT_PLAN_ZOD.safeParse({
@@ -25,12 +19,12 @@ test("INTENT_PLAN_ZOD rejects empty goal", () => {
   assert.equal(result.success, false);
 });
 
-test("INTENT_PLAN_ZOD rejects empty steps", () => {
-  const result = INTENT_PLAN_ZOD.safeParse({
-    goal: "test",
-    steps: [],
-  });
-  assert.equal(result.success, false);
+// regression: #571
+test("INTENT_PLAN_ZOD rejects a plan of no steps or over 200", () => {
+  for (const count of [0, 201]) {
+    const steps = Array.from({ length: count }, () => ({ action: "Read" }));
+    assert.equal(INTENT_PLAN_ZOD.safeParse({ goal: "test", steps }).success, false);
+  }
 });
 
 test("INTENT_PLAN_ZOD rejects missing action", () => {
@@ -41,22 +35,70 @@ test("INTENT_PLAN_ZOD rejects missing action", () => {
   assert.equal(result.success, false);
 });
 
-test("normalizeIntentPlan produces correct shape", () => {
-  const plan = normalizeIntentPlan({
-    goal: "Deploy",
-    steps: [{ action: "Bash", description: "run deploy" }, { action: "Read" }],
+for (const [action, args, step] of [
+  ["Read", { file_path: "/a" }, { tool: "Read", arguments: { file_path: { lit: "/a" } } }],
+  [
+    "Bash",
+    { command: "ls" },
+    { tool: "Bash", arguments: { command: { lit: "ls" }, description: open } },
+  ],
+  [
+    "Agent",
+    { prompt: open, description: "find it" },
+    { tool: "Agent", arguments: { prompt: open, description: { lit: "find it" } } },
+  ],
+  [
+    "mcp__my_bank__send_money",
+    { to: { deferred: "step 1" } },
+    { mcp: "my_bank", tool: "send_money", arguments: { to: { deferred: "step 1" } } },
+  ],
+  ["mcp__bank__balance", {}, { mcp: "bank", tool: "balance", arguments: {} }],
+  ["EnterPlanMode", {}, { tool: "EnterPlanMode", arguments: {} }],
+]) {
+  // regression: #571
+  test(`a stated ${action} step is planned as the server checks it`, () => {
+    assert.deepEqual(JSON.parse(JSON.stringify(stated(action, args))), {
+      ok: true,
+      plan: { version: "2", goal: "g", steps: [{ mcp: "claude-code", ...step }] },
+    });
   });
-  assert.equal(plan.metadata.goal, "Deploy");
-  assert.equal(plan.steps.length, 2);
-  assert.equal(plan.steps[0].action, "Bash");
-  assert.equal(plan.steps[0].mcp, "claude-code");
-  assert.equal(plan.steps[1].action, "Read");
-  assert.deepEqual(plan.steps[1].arguments, {});
+}
+
+for (const [what, action, args, problem] of [
+  ["no arguments", "mcp__bank__balance", undefined, /Step 1 \(balance\) states no arguments/],
+  ["{} for a built-in that needs some", "Bash", {}, /Step 1 \(Bash\) states no arguments/],
+]) {
+  // regression: #571
+  test(`a step that states ${what} is refused with how to fix it`, () => {
+    const { ok, problems } = stated(action, args);
+    assert.equal(ok, false);
+    assert.match(problems.join("\n"), problem);
+  });
+}
+
+// regression: #571
+test("the example agents are shown is a plan that registers", () => {
+  const example = JSON.parse(INTENT_PLAN_FORMAT.split("\n\n")[0]);
+  assert.equal(planFromIntent(INTENT_PLAN_ZOD.parse(example), "claude-code").ok, true);
 });
 
-test("INTENT_PLAN_FORMAT is a non-empty string", () => {
-  assert.ok(INTENT_PLAN_FORMAT.length > 10);
-  assert.ok(INTENT_PLAN_FORMAT.includes("goal"));
-  assert.ok(INTENT_PLAN_FORMAT.includes("steps"));
-  assert.ok(INTENT_PLAN_FORMAT.includes("action"));
+// regression: #571
+test("a plan made from a call fixes each value, and leaves open what is cut or redacted except a file path", () => {
+  const long = "x".repeat(3000);
+  const call = {
+    file_path: `/${long}`,
+    content: long,
+    header: "Authorization: Bearer abcdefghijklmnop",
+    options: { lit: 1 },
+  };
+  const { steps } = planFromCall("Write", call, {
+    mcpName: "claude-code",
+    sanitize: { maxChars: 2000, maxDepth: 4, maxKeys: 50, maxItems: 50 },
+  });
+  assert.deepEqual(JSON.parse(JSON.stringify(steps[0].arguments)), {
+    file_path: { lit: call.file_path },
+    content: open,
+    header: open,
+    options: { lit: { lit: 1 } },
+  });
 });

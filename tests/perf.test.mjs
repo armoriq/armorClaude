@@ -4,6 +4,7 @@ import { mkdtemp, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { handlePreToolUse } from "../scripts/lib/engine.mjs";
+import { boundPlan } from "./helpers/hook-session.mjs";
 
 function buildPerfConfig(tmpDir) {
   return {
@@ -102,7 +103,7 @@ test("PERF: warm-path Bash with valid plan p95 < 100ms (engine handler only)", a
     JSON.stringify({
       sessions: {
         "sess-warm": {
-          plan: { goal: "warm-path test", steps: [{ action: "Bash" }] },
+          plan: boundPlan("warm-path test", ["bash", { command: { free: null } }]),
           lastPrompt: "warm-path test",
           updatedAt: Math.floor(Date.now() / 1000),
           startedAt: Math.floor(Date.now() / 1000),

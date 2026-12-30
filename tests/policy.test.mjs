@@ -4,12 +4,8 @@ import { mkdtemp } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { handlePreToolUse, handleUserPromptSubmit } from "../scripts/lib/engine.mjs";
-import {
-  computePolicyHash,
-  evaluatePolicy,
-  loadPolicyState,
-  savePolicyState,
-} from "../scripts/lib/policy.mjs";
+import { boundPlan } from "./helpers/hook-session.mjs";
+import { evaluatePolicy, loadPolicyState, savePolicyState } from "../scripts/lib/policy.mjs";
 import { readJson, writeJson } from "../scripts/lib/fs-store.mjs";
 
 function buildConfig(tmpDir, overrides = {}) {
@@ -419,9 +415,9 @@ test("handlePreToolUse drops a cached intent token when the policy hash changes"
   await writeJson(config.runtimeFile, {
     sessions: {
       stale: {
-        intentTokenRaw: JSON.stringify({ tokenId: "old", plan: { steps: [{ action: "Bash" }] } }),
+        intentTokenRaw: JSON.stringify({ tokenId: "old" }),
+        plan: boundPlan("list", ["Bash"]),
         policyHash: "old-policy-hash",
-        intentPolicyCompilerVersion: "sdk-csrg-policy-v1",
         expiresAt: Math.floor(Date.now() / 1000) + 600,
       },
     },
@@ -443,64 +439,31 @@ test("handlePreToolUse drops a cached intent token when the policy hash changes"
   assert.notEqual(runtime.sessions.stale.policyHash, "old-policy-hash");
 });
 
-test("handlePreToolUse invalidates tokens minted by an old intent policy compiler", async () => {
-  const tmp = await mkdtemp(path.join(os.tmpdir(), "armorclaude-test-"));
-  const config = buildConfig(tmp, { intentRequired: false });
-  const policy = {
-    schemaVersion: "armor.policy.v1",
-    kind: "PolicyProfile",
-    metadata: { name: "allow-bash", description: "" },
-    defaults: { decision: "deny", conflictResolution: "deny_overrides" },
-    statements: [
-      {
-        id: "allow-all-bash",
-        effect: "permit",
-        principal: { type: "agent", id: "claude-code" },
-        action: { type: "tool", eq: "Bash" },
-        resource: { type: "workspace", scope: "current" },
-        conditions: [],
-      },
-    ],
-  };
-  const policyHash = computePolicyHash({
-    ...policy,
-    rules: [{ id: "allow-all-bash", action: "allow", tool: "Bash" }],
-  });
-  await writeJson(config.policyFile, {
-    version: 1,
-    updatedAt: new Date().toISOString(),
-    policy,
-    history: [],
-  });
-  await writeJson(config.runtimeFile, {
-    sessions: {
-      oldCompiler: {
-        intentTokenRaw: JSON.stringify({
-          jwtToken: "old",
-          plan: { steps: [{ action: "Bash" }] },
-        }),
-        plan: { steps: [{ action: "Bash" }] },
-        policyHash,
-        expiresAt: Math.floor(Date.now() / 1000) + 600,
-      },
-    },
-    mcpRegistry: {},
-  });
-
-  const output = await handlePreToolUse(
-    {
+const OLD_PLAN = { steps: [{ action: "Bash", tool: "Bash", mcp: "claude-code", arguments: {} }] };
+for (const [where, held] of [
+  ["session", { plan: OLD_PLAN, intentTokenRaw: JSON.stringify({ jwtToken: "old" }) }],
+  ["keeper's record", { keeper: { generation: 1, state: { kind: "active", plan: OLD_PLAN } } }],
+]) {
+  // regression: #571
+  test(`a plan of the old shape in the ${where} is dropped with its token, and the agent registers again`, async () => {
+    const tmp = await mkdtemp(path.join(os.tmpdir(), "armorclaude-test-"));
+    const config = buildConfig(tmp, { intentRequired: true });
+    await writeEnforcingPolicy(config);
+    await writeJson(config.runtimeFile, { sessions: { old: held } });
+    const bash = {
       hook_event_name: "PreToolUse",
-      session_id: "oldCompiler",
+      session_id: "old",
       tool_name: "Bash",
-      tool_input: { command: "psql -c '\\dt'" },
-    },
-    config
-  );
-  assert.equal(output, null);
-  const runtime = await readJson(config.runtimeFile, {});
-  assert.equal(runtime.sessions.oldCompiler.intentPolicyCompilerVersion, "sdk-csrg-policy-v1");
-  assert.equal(runtime.sessions.oldCompiler.intentTokenRaw, "");
-});
+      tool_input: { command: "ls" },
+    };
+    assert.match(JSON.stringify(await handlePreToolUse(bash, config)), /intent plan missing/);
+    const plan = boundPlan("list", ["Bash", { command: { lit: "ls" } }]);
+    await writeJson(path.join(tmp, "pending-plan.old.json"), { plan });
+    assert.equal(await handlePreToolUse(bash, config), null);
+    const { old } = (await readJson(config.runtimeFile, {})).sessions;
+    assert.deepEqual([old.plan, !old.intentTokenRaw, old.keeper], [plan, true, undefined]);
+  });
+}
 
 test("handlePreToolUse denies missing intent when strict", async () => {
   const tmp = await mkdtemp(path.join(os.tmpdir(), "armorclaude-test-"));
@@ -522,7 +485,7 @@ test("handlePreToolUse denies missing intent when strict", async () => {
 
 for (const [what, plan, said] of [
   ["with no plan", undefined, /plan missing for this session: Edit is not planned/],
-  ["off the plan", { steps: [{ action: "Read" }] }, /tool not in plan \(Edit\)/],
+  ["off the plan", boundPlan("the task", ["Read"]), /tool not in plan \(Edit\)/],
 ]) {
   // regression: #571
   test(`a call blocked ${what} is told what was not planned and the format, never its own arguments`, async () => {
@@ -578,7 +541,7 @@ test("handlePreToolUse allows tool when local plan matches (no backend)", async 
     JSON.stringify({
       sessions: {
         "local-1": {
-          plan: { steps: [{ action: "Read" }], metadata: { goal: "read x" } },
+          plan: boundPlan("read x", ["Read"]),
           updatedAt: Math.floor(Date.now() / 1000),
         },
       },
@@ -607,7 +570,7 @@ test("handlePreToolUse denies drift when local plan exists (no backend)", async 
     JSON.stringify({
       sessions: {
         "local-2": {
-          plan: { steps: [{ action: "Read" }], metadata: { goal: "read x" } },
+          plan: boundPlan("read x", ["Read"]),
           updatedAt: Math.floor(Date.now() / 1000),
         },
       },
@@ -640,7 +603,7 @@ test("handlePreToolUse replaces stale local plan with fresh pending-plan.json", 
     JSON.stringify({
       sessions: {
         "multi-1": {
-          plan: { steps: [{ action: "Read" }], metadata: { goal: "old read" } },
+          plan: boundPlan("old read", ["Read"]),
           updatedAt: Math.floor(Date.now() / 1000),
         },
       },
@@ -651,7 +614,7 @@ test("handlePreToolUse replaces stale local plan with fresh pending-plan.json", 
   await writeFile(
     path.join(tmp, "pending-plan.json"),
     JSON.stringify({
-      plan: { steps: [{ action: "Bash" }], metadata: { goal: "list etc" } },
+      plan: boundPlan("list etc", ["Bash"]),
       registeredAt: Date.now(),
     }),
     "utf8"

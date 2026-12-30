@@ -11,7 +11,12 @@ import {
   saveRuntimeState,
   getActiveSessionId,
 } from "./lib/runtime-state.mjs";
-import { INTENT_PLAN_ZOD, PLAN_STEP_SCHEMA, normalizeIntentPlan } from "./lib/intent-schema.mjs";
+import {
+  INTENT_PLAN_FORMAT,
+  INTENT_PLAN_ZOD,
+  PLAN_STEP_SCHEMA,
+  planFromIntent,
+} from "./lib/intent-schema.mjs";
 import { loadPolicyState } from "./lib/policy.mjs";
 
 function toTextResult(text, extra = {}) {
@@ -55,6 +60,21 @@ function coercePlanArgs(args) {
     }
   }
   return args;
+}
+
+/** The version 2 plan for a tool's arguments, or the answer that says how to fix them. */
+function readPlan(args, config) {
+  const parsed = INTENT_PLAN_ZOD.safeParse(args);
+  const stated = parsed.success
+    ? planFromIntent(parsed.data, config.mcpName)
+    : { problems: [z.prettifyError(parsed.error)] };
+  return stated.ok
+    ? { plan: stated.plan }
+    : {
+        rejected: toTextResult(
+          `Plan rejected, nothing was registered.\n${stated.problems.join("\n")}\n\nFormat:\n${INTENT_PLAN_FORMAT}`
+        ),
+      };
 }
 
 async function loadStateAndConfig() {
@@ -102,7 +122,8 @@ async function run() {
       description:
         "Declare the tools you intend to use for this task. " +
         "Required by ArmorClaude before any other tool call. " +
-        "Without a registered plan, all tool calls will be blocked.",
+        "Without a registered plan, all tool calls will be blocked. Example:\n" +
+        INTENT_PLAN_FORMAT,
       // Accept the canonical {goal, steps} shape AND the string-serialized
       // variants Claude sometimes emits (steps as a JSON string, or the
       // whole plan wrapped in a `plan` field). The handler below coerces
@@ -126,14 +147,9 @@ async function run() {
     async (args) => {
       // Claude sometimes serializes complex tool arguments as JSON strings
       // (e.g. steps: "[{...}]" instead of steps: [{...}]). Tolerate both.
-      const coerced = coercePlanArgs(args);
-      const parsed = INTENT_PLAN_ZOD.safeParse(coerced);
-      if (!parsed.success) {
-        return toTextResult(`Plan rejected: ${parsed.error.message}`);
-      }
-
       const config = loadConfig();
-      const plan = normalizeIntentPlan(parsed.data);
+      const { plan, rejected } = readPlan(coercePlanArgs(args), config);
+      if (rejected) return rejected;
 
       // Resolve the ACTIVE Claude Code session id. Claude Code does not expose
       // session_id to MCP servers (no env var, no .mcp.json interpolation), so
@@ -164,7 +180,7 @@ async function run() {
 
       return toTextResult(`Intent registered: ${plan.steps.length} steps. ${tokenInfo}`, {
         steps: plan.steps.length,
-        goal: parsed.data.goal,
+        goal: plan.goal,
       });
     }
   );
@@ -267,12 +283,9 @@ async function run() {
       },
     },
     async (args) => {
-      const parsed = INTENT_PLAN_ZOD.safeParse(args.updatedPlan);
-      if (!parsed.success) {
-        return toTextResult(`Plan rejected: ${parsed.error.message}`);
-      }
-      const updatedPlan = normalizeIntentPlan(parsed.data);
       const { config, runtimeState, sessionId, session } = await resolveActiveSession();
+      const { plan: updatedPlan, rejected } = readPlan(args.updatedPlan, config);
+      if (rejected) return rejected;
       if (!session) {
         return toTextResult("No active session — nothing to reanchor.");
       }

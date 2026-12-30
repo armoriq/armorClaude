@@ -12,12 +12,19 @@ import { updateRuntimeLocked } from "../scripts/lib/runtime-state.mjs";
 import { runtimeSessionStore } from "../scripts/lib/session-store.mjs";
 import { sendQueuedRevokesFor } from "../scripts/lib/trust-ops.mjs";
 import { savePolicyState } from "../scripts/lib/policy.mjs";
-import { API_KEY, csrgToken, startBackend, startHookSession } from "./helpers/hook-session.mjs";
+import {
+  API_KEY,
+  boundPlan,
+  csrgReanchor,
+  csrgToken,
+  startBackend,
+  startHookSession,
+} from "./helpers/hook-session.mjs";
 import { loadConfigWithLogins } from "./helpers/login-profile.mjs";
 
 const KEY_A = "ak_test_loginaaaaaaaaaaaaaaaaaaaaaaaaaaa";
 const KEY_B = "ak_test_loginbbbbbbbbbbbbbbbbbbbbbbbbbbb";
-const PLAN = { goal: "list files", steps: [{ action: "Bash", mcp: "claude-code" }] };
+const PLAN = boundPlan("list files", ["Bash", { command: { lit: "ls" } }]);
 
 // The daemon's keeper loop, once: every login it knows ticks in turn, then sends its revokes.
 async function daemonTick(configs) {
@@ -119,7 +126,7 @@ async function twoLogins(t, extraRoutes = {}) {
     },
     "POST /v1/trust/reanchor": (body, req) => {
       calls.push(["reanchor", login(req)]);
-      return [200, { trustId: randomUUID(), delta: "d", plan_hash: "h" }];
+      return csrgReanchor(body);
     },
     ...extraRoutes,
   });
@@ -158,7 +165,7 @@ test("a session open across a login change is minted again by the new login, nev
 
   const samePlan = keeperRequest(read(), PLAN, { login: keeperLogin(B) });
   assert.equal(samePlan?.state.kind, "pending", "the same plan under B is minted again, not kept");
-  const NEW_PLAN = { goal: "edit a file", steps: [{ action: "Edit", mcp: "claude-code" }] };
+  const NEW_PLAN = boundPlan("edit a file", ["Edit"]);
   const newPlan = keeperRequest(read(), NEW_PLAN, { login: keeperLogin(B) });
   assert.equal(newPlan.state.kind, "pending", "a new plan under B is minted, not re-anchored");
   assert.equal(newPlan.state.token, undefined, "A's token is not carried");
@@ -271,7 +278,7 @@ test("ExitPlanMode under a new login tags the record with it and hands the old t
   mkdirSync(path.join(configDir, "plans"));
   writeFileSync(
     path.join(configDir, "plans", "plan-s.md"),
-    `\`\`\`json\n${JSON.stringify({ goal: "edit", steps: [{ action: "Edit", mcp: "claude-code" }] })}\n\`\`\``
+    `\`\`\`json\n${JSON.stringify({ goal: "edit", steps: [{ action: "Edit", arguments: { file_path: "/a" } }] })}\n\`\`\``
   );
   const sessionId = randomUUID();
   const read = () => JSON.parse(readFileSync(A.runtimeFile, "utf8")).sessions[sessionId];

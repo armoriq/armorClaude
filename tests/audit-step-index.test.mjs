@@ -3,17 +3,15 @@ import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 import { writeFile } from "node:fs/promises";
 import path from "node:path";
-import { startBackend, startHookSession, waitFor } from "./helpers/hook-session.mjs";
+import { boundPlan, startBackend, startHookSession, waitFor } from "./helpers/hook-session.mjs";
 
 const PLAN_ID = randomUUID();
-const PLAN = {
-  goal: "inspect the repo",
-  steps: [
-    { action: "Bash", mcp: "claude-code", arguments: { command: "ls" } },
-    { action: "Bash", mcp: "claude-code" },
-    { action: "Skill", mcp: "claude-code" },
-  ],
-};
+const PLAN = boundPlan(
+  "inspect the repo",
+  ["Bash", { command: { lit: "ls" } }],
+  ["Bash", { command: { free: null } }],
+  ["Skill", { skill: { free: null } }]
+);
 
 async function plannedSession(t) {
   const backend = await startBackend();
@@ -60,13 +58,14 @@ test("a repeated tool is recorded against the next plan step it matches, not the
   assert.deepEqual(steps, [0, 2, 1]);
 });
 
-test("a call with other parameters takes the unconstrained step even after it repeats", async (t) => {
+// regression: #571
+test("a call with other parameters takes the unconstrained step, not the first of its tool", async (t) => {
   const steps = await stepsFor(t, [
-    ["Bash", { command: "ls" }],
     ["Bash", { command: "pwd" }],
+    ["Bash", { command: "ls" }],
     ["Skill", { skill: "review" }],
   ]);
-  assert.deepEqual(steps, [0, 1, 2]);
+  assert.deepEqual(steps, [1, 0, 2]);
 });
 
 test("a failed call does not use up its step, so the retry lands on the same step", async (t) => {
