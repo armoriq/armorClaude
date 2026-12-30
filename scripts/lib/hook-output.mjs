@@ -64,6 +64,26 @@ export function isBillingError(message) {
   );
 }
 
+export const MODE_NOTE = "armorclaudeModeNote";
+
+const MODE_NOTES = {
+  enforce: "ArmorIQ Tools mode is now Block: ArmorClaude enforces your organization's policies.",
+  quiet:
+    "ArmorIQ Tools mode is now Quiet: calls run without enforcement and ArmorClaude stays silent.",
+  chat: "ArmorIQ Tools mode is now Show in chat: calls run without enforcement, and ArmorClaude says what Block would have done.",
+};
+
+export const toolsMode = (config) =>
+  config.orgModeUnknown || config.unconfigured
+    ? null
+    : config.orgMonitor
+      ? config.orgMonitorNotices
+        ? "chat"
+        : "quiet"
+      : "enforce";
+
+export const modeNoteFor = (mode) => MODE_NOTES[mode];
+
 export function blockPrompt(reason) {
   return {
     decision: "block",

@@ -1,4 +1,14 @@
-import { chmod, mkdir, readdir, readFile, rename, stat, unlink, writeFile } from "node:fs/promises";
+import {
+  chmod,
+  link,
+  mkdir,
+  readdir,
+  readFile,
+  rename,
+  stat,
+  unlink,
+  writeFile,
+} from "node:fs/promises";
 import { randomUUID } from "node:crypto";
 import {
   chmodSync,
@@ -109,20 +119,56 @@ export function isAlive(pid) {
   }
 }
 
+async function lockIdentity(filePath) {
+  try {
+    const [st, owner] = await Promise.all([stat(filePath), readFile(filePath, "utf8")]);
+    return `${st.ino}:${owner.trim()}`;
+  } catch {
+    return null;
+  }
+}
+
+const YOUNG_LOCK_MS = 1_000;
+
+const NO_HARD_LINKS = new Set(["ENOTSUP", "EOPNOTSUPP", "EPERM", "ENOSYS", "EXDEV"]);
+
+async function placeLock(draft, lockPath) {
+  try {
+    await link(draft, lockPath);
+  } catch (err) {
+    if (!NO_HARD_LINKS.has(err?.code)) throw err;
+    await writeFile(lockPath, String(process.pid), { flag: "wx", mode: PRIVATE_FILE_MODE });
+  }
+}
+
 export async function tryFileLock(lockPath) {
   await ensurePrivateDir(path.dirname(lockPath));
-  for (let attempt = 0; attempt < 2; attempt++) {
-    try {
-      await writeFile(lockPath, String(process.pid), { flag: "wx", mode: PRIVATE_FILE_MODE });
-      return () => unlink(lockPath).catch(() => {});
-    } catch (err) {
-      if (err?.code !== "EEXIST") throw err;
-      const owner = Number((await readFile(lockPath, "utf8").catch(() => "")).trim());
-      if (owner && isAlive(owner)) return null;
-      await unlink(lockPath).catch(() => {});
+  const draft = `${lockPath}.${process.pid}.${randomUUID()}`;
+  await writeFile(draft, String(process.pid), { flag: "wx", mode: PRIVATE_FILE_MODE });
+  try {
+    for (let attempt = 0; attempt < 2; attempt++) {
+      try {
+        await placeLock(draft, lockPath);
+        const ours = await lockIdentity(lockPath);
+        return async () => {
+          if (ours !== null && (await lockIdentity(lockPath)) === ours)
+            await unlink(lockPath).catch(() => {});
+        };
+      } catch (err) {
+        if (err?.code !== "EEXIST") throw err;
+        const held = await stat(lockPath).catch(() => null);
+        if (!held) continue;
+        const raw = (await readFile(lockPath, "utf8").catch(() => "")).trim();
+        const owner = Number(raw);
+        if (owner ? isAlive(owner) : Date.now() - held.mtimeMs < YOUNG_LOCK_MS) return null;
+        if ((await lockIdentity(lockPath)) === `${held.ino}:${raw}`)
+          await unlink(lockPath).catch(() => {});
+      }
     }
+    return null;
+  } finally {
+    await unlink(draft).catch(() => {});
   }
-  return null;
 }
 
 export async function withFileLock(lockPath, fn, waitMs = LOCK_WAIT_MS) {

@@ -4,6 +4,18 @@ Changes to the ArmorClaude plugin, newest first. A stable install picks up code 
 
 ## [Unreleased]
 
+## [0.3.1] - 2026-12-29
+
+- fix: `trust_revoke` stays in force: the next tool call no longer mints a new token for the revoked plan (#631)
+- fix: a revoke recorded before 0.3.1 stays tied to the plan it revoked, so a new plan registered or approved later mints again (#656)
+- fix: the shared file lock is exclusive again, and works on volumes without hard links such as exFAT, so concurrent hooks no longer lose `runtime.json` writes (#626)
+- fix: the daemon's audit drain stops when the backend defers rows, instead of looping and growing `current.jsonl` (#627)
+- fix: a login change revokes the old login's token once instead of dropping it, and an Enforce session can register a plan and mint again under the new login (#641, #642)
+- fix: the cached org mode belongs to the login that fetched it, so a session started under another login no longer starts on its policy or Tools mode (#623)
+- fix: a Tools mode change that arrives after the first prompt is said once, at the next tool call (#635)
+- fix: runtime dependencies are updated to clear 13 npm audit advisories (#644)
+- test: each trust tool is covered through the policy MCP server, and the network lint fence catches bare node names and `createRequire` spellings (#632, #624, #640)
+
 ## [0.3.0] - 2026-12-24
 
 - fix: in Quiet and Show in chat, an `/armor` command answers instead of reaching the model (#625)

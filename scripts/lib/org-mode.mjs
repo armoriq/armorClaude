@@ -8,44 +8,60 @@ const ORG_MODES = new Set(["shadow", "enforce"]);
 
 const modeFile = (dataDir) => path.join(dataDir, "org-mode.json");
 
-function cachedOrg(dataDir) {
+function savedOrg(dataDir) {
   try {
-    const { mode, notices } = JSON.parse(readFileSync(modeFile(dataDir), "utf8"));
-    return { mode: ORG_MODES.has(mode) ? mode : null, notices: notices === true };
+    return JSON.parse(readFileSync(modeFile(dataDir), "utf8"));
   } catch {
-    return { mode: null, notices: false };
+    return {};
   }
 }
 
-const cachedOrgMode = (dataDir) => cachedOrg(dataDir).mode;
+function cachedOrg(dataDir, login) {
+  const saved = savedOrg(dataDir);
+  if (saved.login && login !== undefined && saved.login !== login)
+    return { mode: null, notices: false };
+  return { mode: ORG_MODES.has(saved.mode) ? saved.mode : null, notices: saved.notices === true };
+}
+
+const cachedOrgMode = (dataDir, login) => cachedOrg(dataDir, login).mode;
+
+export function orgModeCachedFor(dataDir, login) {
+  const saved = savedOrg(dataDir);
+  return Boolean(login) && saved.login === login && ORG_MODES.has(saved.mode);
+}
+
+export function orgModeCachedByOther(dataDir, login) {
+  const saved = savedOrg(dataDir);
+  return Boolean(login && saved.login) && saved.login !== login && ORG_MODES.has(saved.mode);
+}
 
 export const orgModeForced = (env = process.env) => env.ARMORIQ_ORG_MODE?.trim() === "enforce";
 
-export function orgMonitorFor(dataDir, env = process.env) {
+export function orgMonitorFor(dataDir, env = process.env, login) {
   if (orgModeForced(env)) return false;
-  return cachedOrgMode(dataDir) === "shadow";
+  return cachedOrgMode(dataDir, login) === "shadow";
 }
 
-export const orgModeUnknownFor = (dataDir, env = process.env) =>
-  !orgModeForced(env) && cachedOrgMode(dataDir) === null;
+export const orgModeUnknownFor = (dataDir, env = process.env, login) =>
+  !orgModeForced(env) && cachedOrgMode(dataDir, login) === null;
 
 /** Monitor that also tells the user in the chat what Enforce would have done. */
-export const orgMonitorNoticesFor = (dataDir, env = process.env) =>
-  orgMonitorFor(dataDir, env) && cachedOrg(dataDir).notices;
+export const orgMonitorNoticesFor = (dataDir, env = process.env, login) =>
+  orgMonitorFor(dataDir, env, login) && cachedOrg(dataDir, login).notices;
 
 /** A session start fetches the org's mode after its config was read, and applies it at once. */
 export function monitorAfterFetch(config) {
-  const fetched = cachedOrgMode(config.dataDir);
+  const fetched = cachedOrgMode(config.dataDir, config.orgModeLogin);
   if (config.unconfigured || config.orgModeForced || !fetched) return Boolean(config.orgMonitor);
   return fetched !== "enforce";
 }
 
-export async function saveOrgMode(dataDir, mode, notices = false) {
+export async function saveOrgMode(dataDir, mode, notices = false, login) {
   if (!ORG_MODES.has(mode)) return;
   const at = new Date().toISOString();
   await writePrivateFile(
     modeFile(dataDir),
-    JSON.stringify({ mode, notices: notices === true, at })
+    JSON.stringify({ mode, notices: notices === true, ...(login ? { login } : {}), at })
   );
 }
 

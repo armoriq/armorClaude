@@ -14,6 +14,9 @@ import {
   blockPrompt,
   denyPreTool,
   denyPreToolWithHint,
+  MODE_NOTE,
+  modeNoteFor,
+  toolsMode,
 } from "./hook-output.mjs";
 import {
   isArmorPolicyCommand,
@@ -29,12 +32,19 @@ import {
   planCheckDenial,
   resolvePlan,
 } from "./intent.mjs";
-import { keeperLogin, keeperRequest, queueRevoke } from "./keeper-session.mjs";
+import {
+  keeperLogin,
+  keeperRequest,
+  queueRevoke,
+  revokeOtherLoginToken,
+  pinRevokedPlan,
+  revokedFor,
+} from "./keeper-session.mjs";
 import { PolicyFileError, computePolicyHash, evaluatePolicy, loadPolicyState } from "./policy.mjs";
 import { normalizePolicyIr } from "./policy-ir.mjs";
 import { INTENT_PLAN_FORMAT, INTENT_PLAN_ZOD, normalizeIntentPlan } from "./intent-schema.mjs";
 import { extractPlanJsonBlock, parsePlanFile, resolvePlanFilePath } from "./planner.mjs";
-import { localOnly, notSignedIn, withBackendPosture } from "./config.mjs";
+import { localOnly, loginEnforcement, notSignedIn, withBackendPosture } from "./config.mjs";
 import { capabilityOf } from "./backend-posture.mjs";
 import { sessionToken } from "./trust-ops.mjs";
 import { readJson, writePrivateFile } from "./fs-store.mjs";
@@ -62,7 +72,17 @@ import {
   resolveV2Hold,
   signedOutReason,
 } from "./v2-decision.mjs";
-import { dropWouldBe, monitorAfterFetch, rememberWouldBe, takeWouldBe } from "./org-mode.mjs";
+import {
+  dropWouldBe,
+  monitorAfterFetch,
+  orgModeCachedByOther,
+  orgModeCachedFor,
+  orgModeUnknownFor,
+  orgMonitorFor,
+  orgMonitorNoticesFor,
+  rememberWouldBe,
+  takeWouldBe,
+} from "./org-mode.mjs";
 import { evaluateOpa } from "./opa-client.mjs";
 import { compileToOpaInput } from "./policy-compiler.mjs";
 import { selfUpdateOnHook, withNotice } from "./self-update.mjs";
@@ -467,8 +487,13 @@ async function startSession(input, config) {
   // With a cached policy and org mode the session starts on them and the pull runs alongside; a
   // first session on this machine waits for one pull, so the org policy applies before any tool.
   const cached =
-    existsSync(config.policyFile) && existsSync(path.join(config.dataDir, "org-mode.json"));
+    existsSync(config.policyFile) && orgModeCachedFor(config.dataDir, config.orgModeLogin);
   if (config.apiKey && cached) {
+    const announced = toolsMode(config);
+    if (announced) {
+      upsertSession(runtimeState, sessionId, { announcedMode: announced });
+      await saveRuntimeState(config.runtimeFile, runtimeState);
+    }
     syncActivePolicyFromBackend(config, "hook").catch(() => {});
   } else if (config.apiKey) {
     try {
@@ -594,7 +619,19 @@ export async function handleUserPromptSubmit(input, config) {
   const result = await promptSubmit(input, config);
   if (!input?.session_id) return result;
   const notice = await selfUpdateOnHook({ dataDir: config.dataDir, check: false });
-  return withNotice(result, notice);
+  const note = await modeChangeNote(input.session_id, config);
+  const output = withNotice(result, notice);
+  return note ? { ...output, [MODE_NOTE]: note } : output;
+}
+
+async function modeChangeNote(sessionId, config) {
+  const runtimeState = await loadRuntimeState(config.runtimeFile);
+  const announced = getSession(runtimeState, sessionId)?.announcedMode;
+  const now = toolsMode(config);
+  if (!announced || !now || announced === now) return null;
+  upsertSession(runtimeState, sessionId, { announcedMode: now });
+  await saveRuntimeState(config.runtimeFile, runtimeState);
+  return modeNoteFor(now);
 }
 
 async function promptSubmit(input, config) {
@@ -675,7 +712,30 @@ async function policyFileProblem(config, error) {
   return error;
 }
 
-export async function handlePreToolUse(input, config) {
+async function withOwnOrgMode(config) {
+  if (!config.apiKey || !config.orgModeUnknown) return config;
+  if (!orgModeCachedByOther(config.dataDir, config.orgModeLogin)) return config;
+  await syncActivePolicyFromBackend(config, "hook").catch(() => {});
+  const { dataDir, orgModeLogin: login } = config;
+  return {
+    ...config,
+    ...loginEnforcement(
+      config.apiKey,
+      orgMonitorFor(dataDir, {}, login),
+      orgModeUnknownFor(dataDir, {}, login)
+    ),
+    orgMonitorNotices: orgMonitorNoticesFor(dataDir, {}, login),
+  };
+}
+
+export async function handlePreToolUse(input, loadedConfig) {
+  const config = await withOwnOrgMode(loadedConfig);
+  const output = await preToolUse(input, config);
+  const note = input?.session_id ? await modeChangeNote(input.session_id, config) : null;
+  return note ? { ...output, [MODE_NOTE]: note } : output;
+}
+
+async function preToolUse(input, config) {
   const ctx = {};
   const output = await decidePreToolUse(input, config, ctx).catch(async (error) => {
     const problem = await policyFileProblem(config, error);
@@ -1015,6 +1075,19 @@ async function decidePreToolUse(input, config, ctx = {}) {
     }
   }
 
+  // Auto-reload on credential change: if the cached token was minted with
+  // a different API key than the one currently configured, discard it so
+  // the mint path runs fresh below. Otherwise a new `armoriq login` silently
+  // has no effect until the token expires.
+  const priorSession = getSession(runtimeState, sessionId);
+  if (priorSession) revokeOtherLoginToken(config, priorSession);
+  const keyChanged = Boolean(priorSession && invalidateTokenOnKeyChange(priorSession, config));
+  if (keyChanged) {
+    debugLog(config, "API key changed (prefix differs); discarded cached token for fresh mint");
+    delete priorSession.keeper;
+    await saveRuntimeState(config.runtimeFile, runtimeState);
+  }
+
   // --- Consume pending plan from register_intent_plan MCP tool ---
   // Always consume if a pending file exists — the MCP handler only writes
   // it when Claude has registered a NEW plan, and stale plans must be
@@ -1039,8 +1112,10 @@ async function decidePreToolUse(input, config, ctx = {}) {
       pending.tokenRaw && pending.intentPolicyCompilerVersion === INTENT_POLICY_COMPILER_VERSION
         ? { intentTokenRaw: pending.tokenRaw, expiresAt: pending.expiresAt }
         : {};
+    const pinnedKeeper = pinRevokedPlan(getSession(runtimeState, sessionId));
     upsertSession(runtimeState, sessionId, {
       ...pendingToken,
+      ...(pinnedKeeper ? { keeper: pinnedKeeper } : {}),
       plan: pending.plan,
       planCaptured: false,
       allowedActions: Array.isArray(pending.allowedActions) ? pending.allowedActions : [],
@@ -1072,16 +1147,7 @@ async function decidePreToolUse(input, config, ctx = {}) {
   // --- Intent token verification ---
   // Reuse the runtimeState loaded above instead of re-reading from disk.
   const session = getSession(runtimeState, sessionId) || {};
-  // Auto-reload on credential change: if the cached token was minted with
-  // a different API key than the one currently configured, discard it so
-  // the mint path runs fresh below. Otherwise a new `armoriq login` silently
-  // has no effect until the token expires.
-  let forceMint = false;
-  if (invalidateTokenOnKeyChange(session, config)) {
-    debugLog(config, "API key changed (prefix differs); discarded cached token for fresh mint");
-    upsertSession(runtimeState, sessionId, session);
-    forceMint = true;
-  }
+  let forceMint = keyChanged;
   if (invalidateTokenOnCompilerChange(session)) {
     debugLog(config, "Intent policy compiler changed; discarded cached intent token");
     upsertSession(runtimeState, sessionId, session);
@@ -1169,6 +1235,14 @@ async function decidePreToolUse(input, config, ctx = {}) {
           ? {}
           : { plan, planCaptured: true, allowedActions: [...extractAllowedActions(plan)] }),
       });
+    }
+    if (!keeper && revokedFor(session, plan)) {
+      const deny = denyOrAllow(
+        config,
+        "intent_token_revoked",
+        "ArmorClaude intent token was revoked for this plan. Call register_intent_plan with a new plan to continue."
+      );
+      if (deny) return deny;
     }
     localPlan = plan;
     if (session.keeper?.billing === "degraded") {
@@ -1351,12 +1425,18 @@ async function handleExitPlanModeCapture(input, sessionId, config) {
           `captured plan from ExitPlanMode: ${plan.steps.length} steps (${plan.metadata?.source || "heuristic"})`
         );
 
+        const pinnedKeeper = pinRevokedPlan(session);
+        if (pinnedKeeper) session.keeper = pinnedKeeper;
         session.plan = plan;
         session.planCaptured = false;
         session.allowedActions = Array.from(extractAllowedActions(plan));
         if (config.apiKey) {
           const policyState = await loadPolicyState(config.policyFile);
           const policyHash = computePolicyHash(policyState.policy);
+          if (revokeOtherLoginToken(config, session)) {
+            session.intentTokenRaw = "";
+            session.expiresAt = 0;
+          }
           const keeper = keeperRequest(session, plan, {
             policy: policyState.policy,
             policyHash,

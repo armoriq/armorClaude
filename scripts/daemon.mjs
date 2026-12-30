@@ -175,7 +175,7 @@ function flushAudit(reason) {
 
 async function shipAudit(reason) {
   for (const entry of logins.values()) {
-    if (entry.cfg) await shipLogin(entry.cfg, reason);
+    if (entry.cfg) await shipLogin(entry, reason);
   }
 }
 
@@ -197,7 +197,9 @@ function planIdOf(cfg) {
 
 // The SDK's queue reads the WAL's files, sends through the proxy, re-queues rows conmap deferred
 // and quarantines rows it calls invalid; a key, quota or edge error keeps every row.
-async function shipLogin(cfg, reason) {
+async function shipLogin(entry, reason) {
+  const { cfg } = entry;
+  if (Date.now() < (entry.heldUntil ?? 0)) return;
   const edge = edgeFor(cfg, { inProcessHook: false });
   if (edge.kind !== "ready") return;
   const queue = plugin().auditQueue(edge, cfg.dataDir, {
@@ -205,7 +207,11 @@ async function shipLogin(cfg, reason) {
     resolvePlanId: planIdOf(cfg),
   });
   try {
-    while ((await queue.drainOnce()).status === "sent");
+    for (;;) {
+      const round = await queue.drainOnce();
+      if (round.status === "held") entry.heldUntil = Date.now() + round.retryAfterMs;
+      if (round.status !== "sent" || round.written + round.quarantined === 0) break;
+    }
   } catch (err) {
     noteOutcome(cfg, err);
     if (config.debug)

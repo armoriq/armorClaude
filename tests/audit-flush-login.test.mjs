@@ -16,8 +16,13 @@ const noNetwork = path.join(repoRoot, "tests", "setup", "no-network.mjs");
 const A = { apiKey: "ak_test_login_a_000000000000", userId: "user-a" };
 const B = { apiKey: "ak_test_login_b_000000000000", userId: "user-b" };
 
-async function startBackend(t, { refuse = new Set(), delayMs = 0 } = {}) {
+async function startBackend(
+  t,
+  { refuse = new Set(), defer = new Set(), hold = new Set(), delayMs = 0 } = {}
+) {
   const shipped = [];
+  const deferred = [];
+  const held = [];
   const server = createServer((req, res) => {
     const chunks = [];
     req.on("data", (c) => chunks.push(c));
@@ -26,10 +31,19 @@ async function startBackend(t, { refuse = new Set(), delayMs = 0 } = {}) {
         return res.writeHead(404).end("{}");
       const key = req.headers["x-api-key"].split(",")[0].trim();
       if (refuse.has(key)) return res.writeHead(401).end("{}");
+      if (hold.has(key)) {
+        held.push(key);
+        return res.writeHead(429, { "retry-after": "600" }).end("{}");
+      }
       await new Promise((resolve) => setTimeout(resolve, delayMs));
       const { rows } = JSON.parse(Buffer.concat(chunks).toString("utf8"));
-      shipped.push(...rows.map((row) => [key, row]));
       res.writeHead(200, { "content-type": "application/json" });
+      if (defer.has(key)) {
+        deferred.push(...rows.map((row) => [key, row]));
+        const failures = rows.map((_, index) => ({ index, error: "deferred" }));
+        return res.end(JSON.stringify({ written: 0, failures }));
+      }
+      shipped.push(...rows.map((row) => [key, row]));
       res.end(JSON.stringify({ written: rows.length, failures: [] }));
     });
   });
@@ -41,7 +55,7 @@ async function startBackend(t, { refuse = new Set(), delayMs = 0 } = {}) {
         server.close(resolve);
       })
   );
-  return { url: `http://127.0.0.1:${server.address().port}`, shipped, refuse };
+  return { url: `http://127.0.0.1:${server.address().port}`, shipped, deferred, held, refuse };
 }
 
 function plugin(t) {
@@ -143,6 +157,37 @@ test("a login whose uploads fail neither blocks another login nor loses its own 
     [A.userId, A.apiKey],
     [B.userId, B.apiKey],
   ]);
+});
+
+// regression: #627
+test("a login whose rows conmap defers sends them once per flush and does not block another login", async (t) => {
+  const backend = await startBackend(t, { defer: new Set([A.apiKey]) });
+  const { login, bash, stop } = plugin(t);
+
+  login(backend, A);
+  await bash(backend, "session-a");
+  login(backend, B);
+  await bash(backend, "session-b");
+  await stop(backend, "session-b");
+  await waitFor(() => backend.shipped.length === 1, 15_000, "B's row");
+  assert.equal(backend.deferred.length, 1, "A's deferred row went once before B shipped");
+});
+
+// regression: #627
+test("a login conmap holds with Retry-After is not sent again before that time", async (t) => {
+  const backend = await startBackend(t, { hold: new Set([A.apiKey]) });
+  const { login, bash, stop } = plugin(t);
+
+  login(backend, A);
+  await bash(backend, "session-a");
+  login(backend, B);
+  await bash(backend, "session-b");
+  await stop(backend, "session-b");
+  await waitFor(() => backend.shipped.length === 1, 15_000, "B's first row");
+  await bash(backend, "session-b");
+  await stop(backend, "session-b");
+  await waitFor(() => backend.shipped.length === 2, 15_000, "B's second row");
+  assert.deepEqual(backend.held, [A.apiKey], "A was asked once in two flushes");
 });
 
 test("a login first seen while a slow flush runs still ships its rows (#361)", async (t) => {

@@ -16,8 +16,41 @@ export function queueRevoke(config, token, reason, login = keeperLogin(config)) 
   );
 }
 
+function tokenOf(session) {
+  const fromKeeper = session?.keeper?.state?.token;
+  if (fromKeeper?.jwtToken) return fromKeeper;
+  try {
+    const token = JSON.parse(session?.intentTokenRaw ?? "");
+    return token?.jwtToken ? token : null;
+  } catch {
+    return null;
+  }
+}
+
+export function revokeOtherLoginToken(config, session) {
+  const owner = session?.keeper?.login;
+  if (!owner || owner === keeperLogin(config)) return false;
+  const token = tokenOf(session);
+  if (!token || token.expiresAt < Date.now() / 1000) return false;
+  queueRevoke(config, token, "armorclaude:login-changed", owner);
+  return true;
+}
+
 // A session working on this plan, or refused for it as too large, needs no new mint.
 const SETTLED = new Set(["pending", "active", "pending_reanchor", "too_large"]);
+
+export function revokedFor(session, plan) {
+  const state = session?.keeper?.state;
+  if (state?.kind !== "revoked") return false;
+  const hash = state.planHash ?? (session.plan && plugin().planHashOf(session.plan));
+  return hash === plugin().planHashOf(plan);
+}
+
+export function pinRevokedPlan(session) {
+  const state = session?.keeper?.state;
+  if (state?.kind !== "revoked" || state.planHash || !session.plan) return session?.keeper;
+  return { ...session.keeper, state: { ...state, planHash: plugin().planHashOf(session.plan) } };
+}
 
 /**
  * The keeper record that asks the daemon to mint (or re-anchor) for `plan`, or null when the
@@ -31,6 +64,7 @@ export function keeperRequest(session, plan, { policy, policyHash, force = false
   const state = current?.state;
   // A record another login minted is that login's token: never kept, never re-anchored under this key.
   const fresh = force || Boolean(login && current?.login && current.login !== login);
+  if (revokedFor(session, plan)) return null;
   if (!fresh && SETTLED.has(state?.kind) && plugin().planHashOf(state.plan) === planHash)
     return null;
   const generation = (current?.generation ?? 0) + 1;

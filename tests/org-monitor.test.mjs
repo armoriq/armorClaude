@@ -1,7 +1,8 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { rm } from "node:fs/promises";
+import { readFile, rm, writeFile } from "node:fs/promises";
 import path from "node:path";
+import { loginTag } from "../scripts/lib/audit-wal.mjs";
 import { savePolicyState } from "../scripts/lib/policy.mjs";
 import { markReloginRequired } from "../scripts/lib/relogin.mjs";
 import { API_KEY, startBackend, startHookSession, waitFor } from "./helpers/hook-session.mjs";
@@ -158,6 +159,90 @@ for (const [label, status, active, loseModeFile] of [
   });
 }
 
+for (const [label, cachedMode, pull, check] of [
+  [
+    "runs a call on the Monitor mode another login cached while its own pull hangs",
+    "shadow",
+    () => "hang",
+    async ({ hook }) => {
+      const glob = await hook({
+        hook_event_name: "PreToolUse",
+        tool_name: "Glob",
+        tool_input: { pattern: "*" },
+      });
+      assert.equal(glob?.hookSpecificOutput?.permissionDecision, "deny", JSON.stringify(glob));
+    },
+  ],
+  [
+    "starts on the Enforce mode another login cached instead of waiting for its own",
+    "enforce",
+    () => [200, { version: 1, policy: null, enforcementMode: "shadow" }],
+    async ({ start }) => assert.equal(start, null, "the session waited and learned Monitor"),
+  ],
+]) {
+  // regression: #623
+  test(`a session start under a new login never ${label}`, async (t) => {
+    const backend = await startBackend({ "GET /v1/policy/profiles/active": pull });
+    const session = await startHookSession(t, backend, { ARMORIQ_ORG_MODE: "" });
+    await savePolicyState(path.join(session.dataDir, "policy.json"), {
+      version: 1,
+      policy: POLICY,
+    });
+    await writeFile(
+      path.join(session.dataDir, "org-mode.json"),
+      JSON.stringify({ mode: cachedMode, notices: false, login: "0123456789abcdef", at: "x" })
+    );
+    const start = await session.hook({ hook_event_name: "SessionStart" });
+    await check({ ...session, start });
+  });
+}
+
+for (const [from, to, label] of [
+  ["enforce", { mode: "shadow" }, "Quiet"],
+  ["shadow", { mode: "enforce" }, "Block"],
+  ["enforce", { mode: "shadow", notices: true }, "Show in chat"],
+]) {
+  // regression: #635
+  test(`a session that started on a cached ${from} mode says once that the mode is now ${label}`, async (t) => {
+    const backend = await startBackend({ "GET /v1/policy/profiles/active": () => "hang" });
+    const { hook, dataDir } = await startHookSession(t, backend, { ARMORIQ_ORG_MODE: "" });
+    const login = loginTag(backend.url, API_KEY);
+    const modeFile = path.join(dataDir, "org-mode.json");
+    await savePolicyState(path.join(dataDir, "policy.json"), { version: 1, policy: POLICY });
+    await writeFile(modeFile, JSON.stringify({ mode: from, login }));
+    await hook({ hook_event_name: "SessionStart" });
+    await writeFile(modeFile, JSON.stringify({ ...to, login }));
+
+    const prompt = await hook({ hook_event_name: "UserPromptSubmit", prompt: "tidy the repo" });
+    assert.match(prompt?.systemMessage ?? "", new RegExp(`Tools mode is now ${label}:`));
+    const again = await hook({ hook_event_name: "UserPromptSubmit", prompt: "and the docs" });
+    assert.doesNotMatch(JSON.stringify(again), /Tools mode is now/);
+  });
+}
+
+// regression: #635
+test("a mode change that lands after the first prompt is said once at the next tool call", async (t) => {
+  const backend = await startBackend({ "GET /v1/policy/profiles/active": () => "hang" });
+  const { hook, dataDir } = await startHookSession(t, backend, { ARMORIQ_ORG_MODE: "" });
+  const login = loginTag(backend.url, API_KEY);
+  const modeFile = path.join(dataDir, "org-mode.json");
+  await savePolicyState(path.join(dataDir, "policy.json"), { version: 1, policy: POLICY });
+  await writeFile(modeFile, JSON.stringify({ mode: "enforce", login }));
+  await hook({ hook_event_name: "SessionStart" });
+  const prompt = await hook({ hook_event_name: "UserPromptSubmit", prompt: "tidy the repo" });
+  assert.doesNotMatch(JSON.stringify(prompt), /Tools mode is now/);
+  await writeFile(modeFile, JSON.stringify({ mode: "shadow", login }));
+
+  const glob = await hook({
+    hook_event_name: "PreToolUse",
+    tool_name: "Glob",
+    tool_input: { pattern: "*" },
+  });
+  assert.match(glob?.systemMessage ?? "", /Tools mode is now Quiet:/);
+  const next = await hook({ hook_event_name: "UserPromptSubmit", prompt: "and the docs" });
+  assert.doesNotMatch(JSON.stringify(next), /Tools mode is now/);
+});
+
 test("an org in Monitor shows nothing in the session from the session start that learns it, and an Enforce org shows its sign-in line from the same point", async (t) => {
   const mode = { enforcementMode: "shadow" };
   const backend = await startBackend({
@@ -228,7 +313,8 @@ test("a session with a cached policy starts without waiting on the profile pull,
     history: [],
   });
   const { writeFile } = await import("node:fs/promises");
-  await writeFile(path.join(dataDir, "org-mode.json"), JSON.stringify({ mode: "shadow" }));
+  const login = loginTag(backend.url, API_KEY);
+  await writeFile(path.join(dataDir, "org-mode.json"), JSON.stringify({ mode: "shadow", login }));
   started = Date.now();
   await hook({ hook_event_name: "SessionStart", source: "startup" });
   const cachedMs = Date.now() - started;
@@ -266,3 +352,28 @@ for (const [label, active] of [
     );
   });
 }
+
+// regression: #623
+test("a session open across a login change pulls the new login's mode at its next call instead of blocking", async (t) => {
+  const backend = await startBackend({
+    "GET /v1/policy/profiles/active": () => [
+      200,
+      { version: 1, policy: null, enforcementMode: "shadow" },
+    ],
+  });
+  const { hook, dataDir } = await startHookSession(t, backend, { ARMORIQ_ORG_MODE: "" });
+  await savePolicyState(path.join(dataDir, "policy.json"), { version: 1, policy: POLICY });
+  const modeFile = path.join(dataDir, "org-mode.json");
+  await writeFile(
+    modeFile,
+    JSON.stringify({ mode: "shadow", notices: false, login: "0123456789abcdef", at: "x" })
+  );
+
+  const write = await hook({
+    hook_event_name: "PreToolUse",
+    tool_name: "Write",
+    tool_input: { file_path: path.join(dataDir, "note.txt"), content: "x" },
+  });
+  assert.equal(write, null, JSON.stringify(write));
+  assert.equal(JSON.parse(await readFile(modeFile, "utf8")).login, loginTag(backend.url, API_KEY));
+});
