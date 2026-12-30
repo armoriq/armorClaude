@@ -72,7 +72,11 @@ export function keeperRequest(session, plan, { trigger, force = false, login } =
   };
   if (!fresh && (state?.kind === "active" || state?.kind === "pending_reanchor")) {
     // The rest of the record stays: a call already held keeps the approval it was filed under.
-    return { ...current, ...record, state: plugin().toPendingReanchor({ ...state, mint }, plan) };
+    return {
+      ...current,
+      ...record,
+      state: plugin().toPendingReanchor({ ...state, ...(mint && { mint }) }, plan),
+    };
   }
   return {
     ...record,

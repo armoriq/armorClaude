@@ -248,6 +248,20 @@ test("a plan ArmorIQ refuses stops the next call with its message, until a new p
   await s.tokenReady();
 });
 
+// regression: #571
+test("a policy change asks again for a refused plan, and the next call does not show the old refusal", async (t) => {
+  const s = await trustSession(t, {
+    "POST /v1/tokens": () => [400, { error: "plan_format", path: "/goal", message: "too long" }],
+  });
+  const policy = path.join(s.dataDir, "policy.json");
+  await savePolicyState(policy, { version: 1, policy: forbid("Glob") });
+  await s.callTool("register_intent_plan", LS_PLAN);
+  await s.hook(bash);
+  await waitFor(() => s.record().keeper?.state.kind === "plan_refused", 15_000, "the refused plan");
+  await savePolicyState(policy, { version: 2, policy: forbid("Grep") });
+  assert.equal(await s.hook(bash), null);
+});
+
 // regression: #665
 test("a plan registered after the token expired gets a new token and runs", async (t) => {
   const s = await trustSession(t, {});

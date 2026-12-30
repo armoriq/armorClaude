@@ -115,6 +115,26 @@ test("a row over the WAL cap ships with its larger field cut down and marked wit
   assert.deepEqual(write.output, { filePath: "a.txt", content: big });
 });
 
+// regression: #571
+test("a call that uses the plugin's own field names, or a long argument name, still leaves its row", async (t) => {
+  const { backend, hook } = await startSession(t);
+  const x = "x".repeat(2000);
+  const big = { a: x, b: x, c: x };
+
+  for (const [tool_input, tool_response] of [
+    [{ armoriq_policy: big }, {}],
+    [{ file_path: "a.txt" }, { armoriq_plan: big }],
+    [{ [x + x + x]: "x" }, {}],
+  ]) {
+    await hook({ hook_event_name: "PostToolUse", tool_name: "Read", tool_input, tool_response });
+  }
+
+  await waitFor(() => backend.auditRows.length === 3, 15_000, "three audit rows at the backend");
+  const [named, output, long] = backend.auditRows;
+  assert.deepEqual([named.input.truncated, output.output.truncated], [true, true]);
+  assert.equal(long.input.armoriq_plan.reason, "argument_not_in_plan");
+});
+
 test("a row that cannot fit the WAL cap is logged to daemon.log instead of vanishing (#295)", async (t) => {
   const { backend, dataDir, hook } = await startSession(t);
 

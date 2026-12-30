@@ -103,7 +103,10 @@ const SECRET_PATTERNS = [
 function redactString(text) {
   let out = text;
   for (const pattern of SECRET_PATTERNS) {
-    out = out.replace(pattern, (match, prefix) => `${prefix || ""}<redacted>`);
+    out = out.replace(
+      pattern,
+      (match, prefix) => `${typeof prefix === "string" ? prefix : ""}<redacted>`
+    );
   }
   return out;
 }

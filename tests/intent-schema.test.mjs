@@ -1,5 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
+import { redactSecrets } from "../scripts/lib/common.mjs";
 import {
   INTENT_PLAN_ZOD,
   INTENT_PLAN_FORMAT,
@@ -93,6 +94,10 @@ test("the example agents are shown is a plan that registers", () => {
 });
 
 // regression: #571
+test("a redacted secret leaves only the marker", () => {
+  assert.equal(redactSecrets(`export K=AKIA${"A".repeat(16)}`), "export K=<redacted>");
+});
+
 test("a plan made from a call fixes each value, and leaves open what is cut or redacted except a file path", () => {
   const long = "x".repeat(3000);
   const call = {

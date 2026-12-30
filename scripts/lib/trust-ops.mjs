@@ -78,7 +78,7 @@ export async function reanchorSession(config, sessionId, session, plan, reason) 
             kind: "active",
             plan,
             mint: { trigger: result.trigger },
-            token: { ...state.token, plan, trigger: result.trigger },
+            token: result.token,
             receivedAt: state.receivedAt,
             validitySeconds: state.validitySeconds,
           }

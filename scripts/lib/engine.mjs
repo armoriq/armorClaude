@@ -1163,7 +1163,7 @@ async function decidePreToolUse(input, config, ctx = {}) {
       `ArmorClaude intent plan missing for this session: ${toolName} is not planned.`
     );
   }
-  const refusal = refusalFor(session, localPlan);
+  const refusal = refusalFor(getSession(runtimeState, sessionId), localPlan);
   if (refusal && denyIntent && enforceIntent) {
     return denyForPlan("plan_refused", `ArmorIQ refused this session's plan: ${refusal}`);
   }
@@ -1178,8 +1178,8 @@ async function decidePreToolUse(input, config, ctx = {}) {
     const plan =
       localPlan ??
       planFromCall(toolName, input.tool_input, { ...config, goal: session.lastPrompt });
-    if (!localPlan) askForToken(plan);
-    if (revokedFor(session, plan)) {
+    if (!localPlan && plan) askForToken(plan);
+    if (plan && revokedFor(session, plan)) {
       const deny = denyOrAllow(
         config,
         "intent_token_revoked",
@@ -1271,12 +1271,14 @@ async function handleExitPlanModeCapture(input, sessionId, config) {
         if (config.apiKey) {
           const policyState = await loadPolicyState(config.policyFile);
           const policyHash = computePolicyHash(policyState.policy);
-          if (revokeOtherLoginToken(config, session)) {
+          const expired = tokenExpired(session);
+          if (revokeOtherLoginToken(config, session) || expired) {
             session.intentTokenRaw = "";
             session.expiresAt = 0;
           }
           const keeper = keeperRequest(session, plan, {
             trigger: session.planTrigger,
+            force: expired,
             login: keeperLogin(config),
           });
           if (keeper) session.keeper = keeper;

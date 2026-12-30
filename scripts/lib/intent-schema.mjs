@@ -94,7 +94,7 @@ export function planFromIntent({ goal, steps }, mcpName) {
   );
 }
 
-/** A one-step plan of a call nobody planned. A value the plugin cuts or redacts is left open. */
+/** A one-step plan of a call nobody planned, with what the plugin cuts or redacts left open. None for a name too long to sign. */
 export function planFromCall(toolName, toolInput, { goal, mcpName, sanitize }) {
   const call = callOf(toolName, toolInput, mcpName);
   const kept = redactSecrets(sanitizeParams(call.arguments, sanitize));
