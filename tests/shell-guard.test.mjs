@@ -167,7 +167,7 @@ for (const [what, command] of [
   ["a write to a protected file", () => "rm ~/.armoriq/credentials.json"],
   ["a policy command", () => "node scripts/lib/armor-policy-commands.mjs confirm"],
 ]) {
-  test(`the guard denies ${what} that comes after 2,100 characters`, async () => {
+  test(`the guard reads the whole command: ${what}`, async () => {
     assert.equal(await decision(`echo ${"x".repeat(2100)}; ${command()}`), "deny");
   });
 }

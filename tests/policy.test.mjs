@@ -163,7 +163,7 @@ test("handlePreToolUse denies when policy blocks tool", async () => {
 });
 
 // regression: armoriq/conmap-auto#3748
-test("a local rule sees the part of a command after 2,100 characters", async () => {
+test("a local rule reads the whole command", async () => {
   const config = buildConfig(await mkdtemp(path.join(os.tmpdir(), "armorclaude-test-")));
   const { writeFile } = await import("node:fs/promises");
   await writeFile(
