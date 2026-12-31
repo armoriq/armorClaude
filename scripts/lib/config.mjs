@@ -216,7 +216,6 @@ export function loadConfig(env = process.env) {
     mcpDenyByDefault: true,
     enforcementEngine: env.ARMORCLAUDE_ENFORCEMENT_ENGINE?.trim() || "local",
     opaPdpUrl: env.ARMORCLAUDE_OPA_PDP_URL?.trim() || "",
-    opaCacheTtlMs: 10000,
     opaTimeoutMs: 3000,
     opaCircuitBreakerThreshold: 15,
     opaCircuitResetMs: 10000,

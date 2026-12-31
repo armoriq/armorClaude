@@ -56,6 +56,20 @@ const WRAPPERS = {
   stdbuf: {},
 };
 
+const dropComments = (command) =>
+  command.replace(
+    /(^|[\s;&|()<>])(?:\\\n)*#[^\n]*|\\[^]|"(?:\\[^]|[^"\\])*"|'[^']*'/g,
+    (part, before) => before ?? part
+  );
+
+export const joinLines = (command) =>
+  command.replace(/\\[^]|"(?:\\[^]|[^"\\])*"|'[^']*'/g, (part) =>
+    part[0] === "'" ? part : part.replace(/\\([^])/g, (pair, char) => (char === "\n" ? "" : pair))
+  );
+
+// Checking only the second reading fails open: a # wrongly taken for a comment hides the rest of its line.
+const readings = (command) => [...new Set([joinLines(command), joinLines(dropComments(command))])];
+
 const unquote = (raw) =>
   raw.replace(
     /\\([^])|"((?:\\.|[^"\\])*)"|'([^']*)'/g,
@@ -82,11 +96,11 @@ function lex(command) {
           : TOKEN_PLAIN;
     pattern.lastIndex = at;
     const m = pattern.exec(text);
-    if (!m) return null;
+    if (!m) return { tokens, complete: false };
     at = pattern.lastIndex;
     tokens.push(m[1] !== undefined ? { op: m[1] } : { word: unquote(m[2]) });
   }
-  return tokens;
+  return { tokens, complete: true };
 }
 
 function simpleCommands(tokens, { includeInputRedirects = false } = {}) {
@@ -108,8 +122,11 @@ function simpleCommands(tokens, { includeInputRedirects = false } = {}) {
 
 export function shellPathOperands(command) {
   if (typeof command !== "string") return [];
-  const tokens = lex(command);
-  if (!tokens) return [];
+  return [...new Set(readings(command).flatMap(pathOperands))];
+}
+
+function pathOperands(command) {
+  const { tokens } = lex(command);
   return simpleCommands(tokens, { includeInputRedirects: true }).flatMap(({ argv, redirects }) => {
     const commandArgs = unwrap(argv)
       .argv.slice(1)
@@ -225,7 +242,10 @@ const isUnder = (target, protectedPath) =>
 export const isProtectedPath = (target, protectedPaths) =>
   protectedPaths.some((p) => isUnder(path.resolve(target), path.resolve(p)));
 
-export function writesProtectedPath(command, cwd, protectedPaths) {
+export const writesProtectedPath = (command, cwd, protectedPaths) =>
+  readings(command).some((reading) => writesPath(reading, cwd, protectedPaths));
+
+function writesPath(command, cwd, protectedPaths) {
   const resolvedProtected = protectedPaths.map((p) => path.resolve(p));
   const basenames = new Set(protectedPaths.map((p) => path.basename(p)));
   const mentions = (word) => basenames.has(path.basename(word));
@@ -237,8 +257,8 @@ export function writesProtectedPath(command, cwd, protectedPaths) {
     if (!target) return mentions(word);
     return resolvedProtected.some((p) => isUnder(target, p) || (whole && isUnder(p, target)));
   };
-  const tokens = lex(command);
-  if (!tokens) return command.split(/[\s"'=<>]+/).some(mentions);
+  const { tokens, complete } = lex(command);
+  if (!complete && command.split(/[\s"'=<>]+/).some(mentions)) return true;
   const mentioned = wordsOf(tokens).some(mentions);
   let base = cwd;
   for (const { argv, redirects } of simpleCommands(tokens)) {
@@ -250,9 +270,11 @@ export function writesProtectedPath(command, cwd, protectedPaths) {
   return false;
 }
 
-export function invokesPolicyAdmin(command) {
-  const tokens = lex(command);
-  if (!tokens) return POLICY_ADMIN.test(command);
+export const invokesPolicyAdmin = (command) => readings(command).some(runsPolicyAdmin);
+
+function runsPolicyAdmin(command) {
+  const { tokens, complete } = lex(command);
+  if (!complete) return POLICY_ADMIN.test(command);
   if (!wordsOf(tokens).some((w) => POLICY_ADMIN.test(w))) return false;
   return simpleCommands(tokens).some(({ argv }) => {
     const name = path.basename(unwrap(argv).argv[0] ?? "");

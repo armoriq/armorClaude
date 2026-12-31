@@ -6,6 +6,8 @@ Changes to the ArmorClaude plugin, newest first. A stable install picks up code 
 
 ## [0.3.2] - 2026-12-31
 
+- fix: the shell check and the policy rules for commands read a command the way the shell does
+- fix: with the OPA engine, every tool call gets its own decision, the time limit covers the whole answer, and an error reply counts as a failure of OPA
 - fix: the PreToolUse checks run on the full tool input; only the audit row shortens it. A Bash command over 131,072 characters is refused
 
 ## [0.3.1] - 2026-12-29

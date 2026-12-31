@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import { shellPathOperands } from "./shell-guard.mjs";
+import { joinLines, shellPathOperands } from "./shell-guard.mjs";
 import { isPlainObject, normalizeToolName } from "./common.mjs";
 
 export const POLICY_IR_VERSION = "armor.policy.v1";
@@ -503,7 +503,8 @@ function selectorMatches(selector, actual) {
 }
 
 function conditionValue(field, toolName, toolParams = {}) {
-  const bash = parseBashCommand(toolParams.command || "");
+  const command = joinLines(String(toolParams.command || ""));
+  const bash = parseBashCommand(command);
   if (field === "tool.name") return toolName;
   if (field === "bash.program") return bash.program;
   if (field === "bash.raw") return bash.raw;
@@ -511,8 +512,7 @@ function conditionValue(field, toolName, toolParams = {}) {
   if (field === "file.path") return toolParams.file_path || toolParams.path || "";
   if (field === "network.host") {
     try {
-      const url =
-        toolParams.url || String(toolParams.command || "").match(/https?:\/\/[^\s'"]+/)?.[0] || "";
+      const url = toolParams.url || command.match(/https?:\/\/[^\s'"]+/)?.[0] || "";
       return url ? new URL(url).host : "";
     } catch {
       return "";

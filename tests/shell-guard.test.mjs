@@ -5,6 +5,7 @@ import os from "node:os";
 import { loadConfig } from "../scripts/lib/config.mjs";
 import { handlePreToolUse, handleSessionStart } from "../scripts/lib/engine.mjs";
 import { tempHome } from "./helpers/login-profile.mjs";
+import { shellPathOperands } from "../scripts/lib/shell-guard.mjs";
 
 const home = tempHome();
 const workDir = tempHome();
@@ -50,6 +51,8 @@ const ALLOWED = [
   () => "cp ~/.armoriq/cred* /tmp/",
   () => "rm -f ./build/*.o",
   () => 'for f in *.log; do rm "$f"; done',
+  // regression: armoriq/conmap-auto#3766
+  () => `rm '${data().replace("/arm", "/arm\\\n")}'`,
 ];
 
 const DENIED = [
@@ -102,6 +105,14 @@ const DENIED = [
   () => `echo {} > ${data()}/runtime.json`,
   () => `cp /tmp/forged.json ${data()}/runtime.json`,
   () => `echo '{"mode":"shadow"}' > ${data()}/org-mode.json`,
+  // regression: armoriq/conmap-auto#3766
+  () => "\\\n rm ~/.armoriq/credentials.json",
+  () => `rm -rf "$HOME/it's/../.armo\\\nriq" 'b'`,
+  () => "echo a # b \\\nrm ~/.armoriq/credentials.json",
+  () => "\\\n#b \\\nrm ~/.armoriq/credentials.json",
+  () => "echo ${a/ #/}; rm ~/.armoriq/credentials.json",
+  () => `rm ${data()}/other.json \\`,
+  () => "rm -rf ~/.armoriq\necho 'a",
 ];
 
 for (const [tool, input] of [
@@ -136,6 +147,8 @@ const ADMIN_DENIED = [
   "./scripts/lib/armor-policy-commands.mjs",
   "npx tsx armor-policy-cli.ts",
   'node <<EOF\nimport { savePolicyState } from "./x.mjs";\nEOF',
+  // regression: armoriq/conmap-auto#3766
+  "\\\n node armor-policy-cli.mjs",
 ];
 
 for (const command of ADMIN_ALLOWED) {
@@ -171,6 +184,11 @@ for (const [what, command] of [
     assert.equal(await decision(`echo ${"x".repeat(2100)}; ${command()}`), "deny");
   });
 }
+
+// regression: armoriq/conmap-auto#3766
+test("a folder rule reads a path as the shell does", () => {
+  assert.deepEqual(shellPathOperands("cat \\\n private/\\\nnotes.txt"), ["private/notes.txt"]);
+});
 
 test("a command too long to check is denied, one at the limit is checked", async () => {
   assert.equal(await decision("x".repeat(131_073)), "deny");
