@@ -56,6 +56,11 @@ const WRAPPERS = {
   stdbuf: {},
 };
 
+const joinLines = (command) =>
+  command.replace(/\\[^]|"(?:\\[^]|[^"\\])*"|'[^']*'/g, (part) =>
+    part[0] === "'" ? part : part.replace(/\\([^])/g, (pair, char) => (char === "\n" ? "" : pair))
+  );
+
 const unquote = (raw) =>
   raw.replace(
     /\\([^])|"((?:\\.|[^"\\])*)"|'([^']*)'/g,
@@ -108,7 +113,7 @@ function simpleCommands(tokens, { includeInputRedirects = false } = {}) {
 
 export function shellPathOperands(command) {
   if (typeof command !== "string") return [];
-  const tokens = lex(command);
+  const tokens = lex(joinLines(command));
   if (!tokens) return [];
   return simpleCommands(tokens, { includeInputRedirects: true }).flatMap(({ argv, redirects }) => {
     const commandArgs = unwrap(argv)
@@ -225,7 +230,8 @@ const isUnder = (target, protectedPath) =>
 export const isProtectedPath = (target, protectedPaths) =>
   protectedPaths.some((p) => isUnder(path.resolve(target), path.resolve(p)));
 
-export function writesProtectedPath(command, cwd, protectedPaths) {
+export function writesProtectedPath(typed, cwd, protectedPaths) {
+  const command = joinLines(typed);
   const resolvedProtected = protectedPaths.map((p) => path.resolve(p));
   const basenames = new Set(protectedPaths.map((p) => path.basename(p)));
   const mentions = (word) => basenames.has(path.basename(word));
@@ -250,7 +256,8 @@ export function writesProtectedPath(command, cwd, protectedPaths) {
   return false;
 }
 
-export function invokesPolicyAdmin(command) {
+export function invokesPolicyAdmin(typed) {
+  const command = joinLines(typed);
   const tokens = lex(command);
   if (!tokens) return POLICY_ADMIN.test(command);
   if (!wordsOf(tokens).some((w) => POLICY_ADMIN.test(w))) return false;

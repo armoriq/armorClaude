@@ -5,6 +5,7 @@ import os from "node:os";
 import { loadConfig } from "../scripts/lib/config.mjs";
 import { handlePreToolUse, handleSessionStart } from "../scripts/lib/engine.mjs";
 import { tempHome } from "./helpers/login-profile.mjs";
+import { shellPathOperands } from "../scripts/lib/shell-guard.mjs";
 
 const home = tempHome();
 const workDir = tempHome();
@@ -171,6 +172,28 @@ for (const [what, command] of [
     assert.equal(await decision(`echo ${"x".repeat(2100)}; ${command()}`), "deny");
   });
 }
+
+// regression: armoriq/conmap-auto#3766
+for (const [where, command, expected] of [
+  ["a word", () => "rm ~/.armo\\\nriq/credentials.json", "deny"],
+  ["front of the command", () => "\\\n rm ~/.armoriq/credentials.json", "deny"],
+  ["front of a policy command", () => "\\\n node armor-policy-cli.mjs", "deny"],
+  ["double quotes", () => 'rm -rf "$HOME/.armo\\\nriq"', "deny"],
+  [
+    "single quotes, which keep both characters",
+    () => `rm '${data().replace("/arm", "/arm\\\n")}'`,
+    "allow",
+  ],
+]) {
+  test(`the guard reads a continued line: ${where}`, async () => {
+    assert.equal(await decision(command()), expected);
+  });
+}
+
+// regression: armoriq/conmap-auto#3766
+test("a folder rule sees a path on a continued line", () => {
+  assert.deepEqual(shellPathOperands("cat \\\n private/\\\nnotes.txt"), ["private/notes.txt"]);
+});
 
 test("a command too long to check is denied, one at the limit is checked", async () => {
   assert.equal(await decision("x".repeat(131_073)), "deny");
