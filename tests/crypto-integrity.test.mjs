@@ -35,7 +35,6 @@ function buildConfig(tmpDir, overrides = {}) {
     mcpDenyByDefault: true,
     enforcementEngine: "local",
     opaPdpUrl: "",
-    opaCacheTtlMs: 10000,
     opaTimeoutMs: 3000,
     opaCircuitBreakerThreshold: 15,
     opaCircuitResetMs: 10000,
