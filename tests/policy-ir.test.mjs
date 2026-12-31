@@ -231,6 +231,30 @@ test("parseBashCommand extracts program and redirection", () => {
   });
 });
 
+// regression: armoriq/conmap-auto#3766
+for (const [field, value, command] of [
+  ["bash.program", "psql", "\\\n psql"],
+  ["network.host", "example.com", "curl https://exam\\\nple.com/a"],
+]) {
+  test(`a ${field} condition reads a command as the shell does`, () => {
+    const policy = samplePolicy();
+    policy.defaults.decision = "allow";
+    policy.statements = [
+      {
+        id: "p1",
+        effect: "forbid",
+        principal: { type: "agent", id: "claude-code" },
+        action: { type: "tool", in: ["Bash"] },
+        resource: { type: "workspace", scope: "current" },
+        conditions: [{ field, op: "eq", value }],
+      },
+    ];
+    const decide = (cmd) =>
+      evaluatePolicyIr({ policy, toolName: "Bash", toolParams: { command: cmd } });
+    assert.deepEqual([decide(command).allowed, decide("ls").allowed], [false, true]);
+  });
+}
+
 test("canonicalPolicyHash is stable across object key order", () => {
   const a = samplePolicy();
   const b = normalizePolicyIr(JSON.parse(JSON.stringify(a)));

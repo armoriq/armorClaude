@@ -880,7 +880,7 @@ const INERT_TOOLS = new Set([
   "killbash",
 ]);
 
-// With 4 KiB pages, Linux runs no single argument over 131,071 bytes.
+// Bounds the time a check can take. Linux with 4 KiB pages refuses a longer argument anyway.
 const MAX_COMMAND_CHARS = 131_072;
 
 async function decidePreToolUse(input, config, ctx = {}) {

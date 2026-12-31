@@ -31,10 +31,11 @@ export async function evaluateOpa(config, opaInput) {
       body: JSON.stringify({ input: opaInput }),
       signal: controller.signal,
     });
-    const data = await response.json().catch((err) => {
-      if (err instanceof SyntaxError) return null;
-      throw err;
-    });
+    if (!response.ok) {
+      await response.body?.cancel();
+      throw new Error(`HTTP ${response.status}`);
+    }
+    const data = await response.json();
     const result = data?.result;
 
     consecutiveFailures = 0;

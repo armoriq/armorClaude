@@ -4,6 +4,8 @@ import { mkdtemp } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import http from "node:http";
+import { ReadableStream } from "node:stream/web";
+import { setImmediate } from "node:timers";
 import { evaluateOpa, resetOpaClientState } from "../scripts/lib/opa-client.mjs";
 import { compileToOpaInput, compilePolicyForBundle } from "../scripts/lib/policy-compiler.mjs";
 import { handlePreToolUse } from "../scripts/lib/engine.mjs";
@@ -59,6 +61,8 @@ async function seedPolicy(config, rules = []) {
     history: [],
   });
 }
+
+const OPA_INPUT = { resource: { toolName: "Bash" }, context: {}, policies: [], subject: {} };
 
 function startMockOpa(handler) {
   return new Promise((resolve) => {
@@ -202,7 +206,7 @@ test("evaluateOpa fail-closed on network error", async () => {
   assert.ok(result.reason.includes("fail-closed"));
 });
 
-// regression: #3753
+// regression: armoriq/conmap-auto#3753
 test("evaluateOpa asks OPA about every call", async () => {
   resetOpaClientState();
   const asked = [];
@@ -236,27 +240,48 @@ test("evaluateOpa asks OPA about every call", async () => {
   }
 });
 
-// regression: #3753
-test("evaluateOpa denies when OPA takes too long to finish its answer", async (t) => {
+// regression: armoriq/conmap-auto#3753
+test("evaluateOpa denies when OPA does not finish its answer in time", async (t) => {
   resetOpaClientState();
-  const { server, url } = await startMockOpa((req, res) => {
-    res.writeHead(200, { "Content-Type": "application/json" });
-    res.write('{"result":');
-    setTimeout(() => res.end('{"allow":true}}'), 2000).unref();
+  t.mock.method(globalThis, "fetch", async (_url, { signal }) => {
+    const body = new ReadableStream({
+      start: (stream) => signal.addEventListener("abort", () => stream.error(signal.reason)),
+    });
+    return new Response(body);
   });
-  t.after(() => server.close());
-  const cfg = {
-    opaPdpUrl: url,
-    opaTimeoutMs: 100,
-    opaCircuitBreakerThreshold: 1,
-    opaCircuitResetMs: 60000,
-  };
-  const input = { resource: { toolName: "Bash" }, context: {}, policies: [], subject: {} };
-  const stalled = await evaluateOpa(cfg, input);
-  assert.equal(stalled.allowed, false);
-  assert.match(stalled.reason, /unreachable/);
-  assert.match((await evaluateOpa(cfg, input)).reason, /circuit breaker/);
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const decision = evaluateOpa({ opaPdpUrl: "http://opa.test", opaTimeoutMs: 3000 }, OPA_INPUT);
+  await new Promise(setImmediate);
+  t.mock.timers.tick(3000);
+  const waiting = new Promise((resolve) => setImmediate(resolve, { reason: "still waiting" }));
+  assert.match((await Promise.race([decision, waiting])).reason, /unreachable/);
 });
+
+// regression: armoriq/conmap-auto#3753
+for (const [what, status, body] of [
+  ["an error status", 502, '{"result":{"allow":true}}'],
+  ["a page that is not JSON", 200, "<html>"],
+]) {
+  test(`evaluateOpa counts ${what} as a failure of OPA`, async () => {
+    resetOpaClientState();
+    const { server, url } = await startMockOpa((req, res) => {
+      res.writeHead(status);
+      res.end(body);
+    });
+    try {
+      const cfg = {
+        opaPdpUrl: url,
+        opaTimeoutMs: 3000,
+        opaCircuitBreakerThreshold: 1,
+        opaCircuitResetMs: 60000,
+      };
+      assert.equal((await evaluateOpa(cfg, OPA_INPUT)).allowed, false);
+      assert.match((await evaluateOpa(cfg, OPA_INPUT)).reason, /circuit breaker/);
+    } finally {
+      server.close();
+    }
+  });
+}
 
 test("evaluateOpa circuit breaker opens after threshold failures", async () => {
   resetOpaClientState();
