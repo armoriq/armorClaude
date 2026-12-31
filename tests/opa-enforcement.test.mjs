@@ -4,6 +4,7 @@ import { mkdtemp } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import http from "node:http";
+import { setImmediate } from "node:timers";
 import { evaluateOpa, resetOpaClientState } from "../scripts/lib/opa-client.mjs";
 import { compileToOpaInput, compilePolicyForBundle } from "../scripts/lib/policy-compiler.mjs";
 import { handlePreToolUse } from "../scripts/lib/engine.mjs";
