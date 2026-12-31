@@ -175,10 +175,11 @@ for (const [what, command] of [
 
 // regression: armoriq/conmap-auto#3766
 for (const [name, command, expected] of [
-  ["case 1", () => "rm ~/.armo\\\nriq/credentials.json", "deny"],
-  ["case 2", () => "\\\n rm ~/.armoriq/credentials.json", "deny"],
-  ["case 3", () => "\\\n node armor-policy-cli.mjs", "deny"],
-  ["case 4", () => 'rm -rf "$HOME/.armo\\\nriq"', "deny"],
+  ["case 1", () => "\\\n rm ~/.armoriq/credentials.json", "deny"],
+  ["case 2", () => "\\\n node armor-policy-cli.mjs", "deny"],
+  ["case 3", () => `rm -rf "$HOME/it's/../.armo\\\nriq" 'b'`, "deny"],
+  ["case 4", () => "echo a # b \\\nrm ~/.armoriq/credentials.json", "deny"],
+  ["case 5", () => "echo ${a/ #/}; rm ~/.armoriq/credentials.json", "deny"],
   ["single quotes", () => `rm '${data().replace("/arm", "/arm\\\n")}'`, "allow"],
 ]) {
   test(`the guard reads a command as the shell does: ${name}`, async () => {

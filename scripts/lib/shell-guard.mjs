@@ -56,10 +56,19 @@ const WRAPPERS = {
   stdbuf: {},
 };
 
-const joinLines = (command) =>
+const dropComments = (command) =>
+  command.replace(
+    /\\[^]|"(?:\\[^]|[^"\\])*"|'[^']*'|(^|[\s;&|()<>])(?:\\\n)*#[^\n]*/g,
+    (part, before) => before ?? part
+  );
+
+export const joinLines = (command) =>
   command.replace(/\\[^]|"(?:\\[^]|[^"\\])*"|'[^']*'/g, (part) =>
     part[0] === "'" ? part : part.replace(/\\([^])/g, (pair, char) => (char === "\n" ? "" : pair))
   );
+
+// Checking only the second reading fails open: a # wrongly taken for a comment hides the rest of its line.
+const readings = (command) => [...new Set([joinLines(command), joinLines(dropComments(command))])];
 
 const unquote = (raw) =>
   raw.replace(
@@ -113,7 +122,11 @@ function simpleCommands(tokens, { includeInputRedirects = false } = {}) {
 
 export function shellPathOperands(command) {
   if (typeof command !== "string") return [];
-  const tokens = lex(joinLines(command));
+  return [...new Set(readings(command).flatMap(pathOperands))];
+}
+
+function pathOperands(command) {
+  const tokens = lex(command);
   if (!tokens) return [];
   return simpleCommands(tokens, { includeInputRedirects: true }).flatMap(({ argv, redirects }) => {
     const commandArgs = unwrap(argv)
@@ -230,8 +243,10 @@ const isUnder = (target, protectedPath) =>
 export const isProtectedPath = (target, protectedPaths) =>
   protectedPaths.some((p) => isUnder(path.resolve(target), path.resolve(p)));
 
-export function writesProtectedPath(typed, cwd, protectedPaths) {
-  const command = joinLines(typed);
+export const writesProtectedPath = (command, cwd, protectedPaths) =>
+  readings(command).some((reading) => writesPath(reading, cwd, protectedPaths));
+
+function writesPath(command, cwd, protectedPaths) {
   const resolvedProtected = protectedPaths.map((p) => path.resolve(p));
   const basenames = new Set(protectedPaths.map((p) => path.basename(p)));
   const mentions = (word) => basenames.has(path.basename(word));
@@ -256,8 +271,9 @@ export function writesProtectedPath(typed, cwd, protectedPaths) {
   return false;
 }
 
-export function invokesPolicyAdmin(typed) {
-  const command = joinLines(typed);
+export const invokesPolicyAdmin = (command) => readings(command).some(runsPolicyAdmin);
+
+function runsPolicyAdmin(command) {
   const tokens = lex(command);
   if (!tokens) return POLICY_ADMIN.test(command);
   if (!wordsOf(tokens).some((w) => POLICY_ADMIN.test(w))) return false;
