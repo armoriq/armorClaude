@@ -237,28 +237,25 @@ test("evaluateOpa asks OPA about every call", async () => {
 });
 
 // regression: #3753
-test("evaluateOpa denies when OPA starts an answer and never ends it", async () => {
+test("evaluateOpa denies when OPA takes too long to finish its answer", async (t) => {
   resetOpaClientState();
   const { server, url } = await startMockOpa((req, res) => {
     res.writeHead(200, { "Content-Type": "application/json" });
     res.write('{"result":');
+    setTimeout(() => res.end('{"allow":true}}'), 2000).unref();
   });
-  try {
-    const cfg = {
-      opaPdpUrl: url,
-      opaTimeoutMs: 100,
-      opaCircuitBreakerThreshold: 1,
-      opaCircuitResetMs: 60000,
-    };
-    const input = { resource: { toolName: "Bash" }, context: {}, policies: [], subject: {} };
-    const stalled = await evaluateOpa(cfg, input);
-    assert.equal(stalled.allowed, false);
-    assert.match(stalled.reason, /unreachable/);
-    assert.match((await evaluateOpa(cfg, input)).reason, /circuit breaker/);
-  } finally {
-    server.closeAllConnections();
-    server.close();
-  }
+  t.after(() => server.close());
+  const cfg = {
+    opaPdpUrl: url,
+    opaTimeoutMs: 100,
+    opaCircuitBreakerThreshold: 1,
+    opaCircuitResetMs: 60000,
+  };
+  const input = { resource: { toolName: "Bash" }, context: {}, policies: [], subject: {} };
+  const stalled = await evaluateOpa(cfg, input);
+  assert.equal(stalled.allowed, false);
+  assert.match(stalled.reason, /unreachable/);
+  assert.match((await evaluateOpa(cfg, input)).reason, /circuit breaker/);
 });
 
 test("evaluateOpa circuit breaker opens after threshold failures", async () => {
