@@ -880,7 +880,7 @@ const INERT_TOOLS = new Set([
   "killbash",
 ]);
 
-// Linux refuses a longer single argument (MAX_ARG_STRLEN), so such a command could not run there.
+// Bounds the time a check can take. Linux with 4 KiB pages refuses a longer argument anyway.
 const MAX_COMMAND_CHARS = 131_072;
 
 async function decidePreToolUse(input, config, ctx = {}) {

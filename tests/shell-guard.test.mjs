@@ -174,24 +174,20 @@ for (const [what, command] of [
 }
 
 // regression: armoriq/conmap-auto#3766
-for (const [where, command, expected] of [
-  ["a word", () => "rm ~/.armo\\\nriq/credentials.json", "deny"],
-  ["front of the command", () => "\\\n rm ~/.armoriq/credentials.json", "deny"],
-  ["front of a policy command", () => "\\\n node armor-policy-cli.mjs", "deny"],
-  ["double quotes", () => 'rm -rf "$HOME/.armo\\\nriq"', "deny"],
-  [
-    "single quotes, which keep both characters",
-    () => `rm '${data().replace("/arm", "/arm\\\n")}'`,
-    "allow",
-  ],
+for (const [name, command, expected] of [
+  ["case 1", () => "rm ~/.armo\\\nriq/credentials.json", "deny"],
+  ["case 2", () => "\\\n rm ~/.armoriq/credentials.json", "deny"],
+  ["case 3", () => "\\\n node armor-policy-cli.mjs", "deny"],
+  ["case 4", () => 'rm -rf "$HOME/.armo\\\nriq"', "deny"],
+  ["single quotes", () => `rm '${data().replace("/arm", "/arm\\\n")}'`, "allow"],
 ]) {
-  test(`the guard reads a continued line: ${where}`, async () => {
+  test(`the guard reads a command as the shell does: ${name}`, async () => {
     assert.equal(await decision(command()), expected);
   });
 }
 
 // regression: armoriq/conmap-auto#3766
-test("a folder rule sees a path on a continued line", () => {
+test("a folder rule reads a path as the shell does", () => {
   assert.deepEqual(shellPathOperands("cat \\\n private/\\\nnotes.txt"), ["private/notes.txt"]);
 });
 
