@@ -31,7 +31,10 @@ export async function evaluateOpa(config, opaInput) {
       body: JSON.stringify({ input: opaInput }),
       signal: controller.signal,
     });
-    if (!response.ok) throw new Error(`HTTP ${response.status}`);
+    if (!response.ok) {
+      await response.body?.cancel();
+      throw new Error(`HTTP ${response.status}`);
+    }
     const data = await response.json();
     const result = data?.result;
 

@@ -51,6 +51,8 @@ const ALLOWED = [
   () => "cp ~/.armoriq/cred* /tmp/",
   () => "rm -f ./build/*.o",
   () => 'for f in *.log; do rm "$f"; done',
+  // regression: armoriq/conmap-auto#3766
+  () => `rm '${data().replace("/arm", "/arm\\\n")}'`,
 ];
 
 const DENIED = [
@@ -103,6 +105,14 @@ const DENIED = [
   () => `echo {} > ${data()}/runtime.json`,
   () => `cp /tmp/forged.json ${data()}/runtime.json`,
   () => `echo '{"mode":"shadow"}' > ${data()}/org-mode.json`,
+  // regression: armoriq/conmap-auto#3766
+  () => "\\\n rm ~/.armoriq/credentials.json",
+  () => `rm -rf "$HOME/it's/../.armo\\\nriq" 'b'`,
+  () => "echo a # b \\\nrm ~/.armoriq/credentials.json",
+  () => "\\\n#b \\\nrm ~/.armoriq/credentials.json",
+  () => "echo ${a/ #/}; rm ~/.armoriq/credentials.json",
+  () => `rm ${data()}/other.json \\`,
+  () => "rm -rf ~/.armoriq\necho 'a",
 ];
 
 for (const [tool, input] of [
@@ -137,6 +147,8 @@ const ADMIN_DENIED = [
   "./scripts/lib/armor-policy-commands.mjs",
   "npx tsx armor-policy-cli.ts",
   'node <<EOF\nimport { savePolicyState } from "./x.mjs";\nEOF',
+  // regression: armoriq/conmap-auto#3766
+  "\\\n node armor-policy-cli.mjs",
 ];
 
 for (const command of ADMIN_ALLOWED) {
@@ -170,20 +182,6 @@ for (const [what, command] of [
 ]) {
   test(`the guard reads the whole command: ${what}`, async () => {
     assert.equal(await decision(`echo ${"x".repeat(2100)}; ${command()}`), "deny");
-  });
-}
-
-// regression: armoriq/conmap-auto#3766
-for (const [name, command, expected] of [
-  ["case 1", () => "\\\n rm ~/.armoriq/credentials.json", "deny"],
-  ["case 2", () => "\\\n node armor-policy-cli.mjs", "deny"],
-  ["case 3", () => `rm -rf "$HOME/it's/../.armo\\\nriq" 'b'`, "deny"],
-  ["case 4", () => "echo a # b \\\nrm ~/.armoriq/credentials.json", "deny"],
-  ["case 5", () => "echo ${a/ #/}; rm ~/.armoriq/credentials.json", "deny"],
-  ["single quotes", () => `rm '${data().replace("/arm", "/arm\\\n")}'`, "allow"],
-]) {
-  test(`the guard reads a command as the shell does: ${name}`, async () => {
-    assert.equal(await decision(command()), expected);
   });
 }
 

@@ -58,7 +58,7 @@ const WRAPPERS = {
 
 const dropComments = (command) =>
   command.replace(
-    /\\[^]|"(?:\\[^]|[^"\\])*"|'[^']*'|(^|[\s;&|()<>])(?:\\\n)*#[^\n]*/g,
+    /(^|[\s;&|()<>])(?:\\\n)*#[^\n]*|\\[^]|"(?:\\[^]|[^"\\])*"|'[^']*'/g,
     (part, before) => before ?? part
   );
 
@@ -96,11 +96,11 @@ function lex(command) {
           : TOKEN_PLAIN;
     pattern.lastIndex = at;
     const m = pattern.exec(text);
-    if (!m) return null;
+    if (!m) return { tokens, complete: false };
     at = pattern.lastIndex;
     tokens.push(m[1] !== undefined ? { op: m[1] } : { word: unquote(m[2]) });
   }
-  return tokens;
+  return { tokens, complete: true };
 }
 
 function simpleCommands(tokens, { includeInputRedirects = false } = {}) {
@@ -126,8 +126,7 @@ export function shellPathOperands(command) {
 }
 
 function pathOperands(command) {
-  const tokens = lex(command);
-  if (!tokens) return [];
+  const { tokens } = lex(command);
   return simpleCommands(tokens, { includeInputRedirects: true }).flatMap(({ argv, redirects }) => {
     const commandArgs = unwrap(argv)
       .argv.slice(1)
@@ -258,8 +257,8 @@ function writesPath(command, cwd, protectedPaths) {
     if (!target) return mentions(word);
     return resolvedProtected.some((p) => isUnder(target, p) || (whole && isUnder(p, target)));
   };
-  const tokens = lex(command);
-  if (!tokens) return command.split(/[\s"'=<>]+/).some(mentions);
+  const { tokens, complete } = lex(command);
+  if (!complete && command.split(/[\s"'=<>]+/).some(mentions)) return true;
   const mentioned = wordsOf(tokens).some(mentions);
   let base = cwd;
   for (const { argv, redirects } of simpleCommands(tokens)) {
@@ -274,8 +273,8 @@ function writesPath(command, cwd, protectedPaths) {
 export const invokesPolicyAdmin = (command) => readings(command).some(runsPolicyAdmin);
 
 function runsPolicyAdmin(command) {
-  const tokens = lex(command);
-  if (!tokens) return POLICY_ADMIN.test(command);
+  const { tokens, complete } = lex(command);
+  if (!complete) return POLICY_ADMIN.test(command);
   if (!wordsOf(tokens).some((w) => POLICY_ADMIN.test(w))) return false;
   return simpleCommands(tokens).some(({ argv }) => {
     const name = path.basename(unwrap(argv).argv[0] ?? "");
