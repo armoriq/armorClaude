@@ -38,6 +38,21 @@ export function installedFrom(pluginRoot) {
   return { marketplace: parts[at + 1], plugin: parts[at + 2], version: parts[at + 3] };
 }
 
+/** The first boolean `pick` finds in managed, local, project, then user settings. */
+export async function firstSetting(pick, { configDir, cwd, managed = MANAGED_SETTINGS }) {
+  const settingsFiles = [
+    managed,
+    cwd && path.join(cwd, ".claude", "settings.local.json"),
+    cwd && path.join(cwd, ".claude", "settings.json"),
+    path.join(configDir, "settings.json"),
+  ].filter(Boolean);
+  for (const file of settingsFiles) {
+    const value = pick(await readJsonOrNull(file));
+    if (typeof value === "boolean") return value;
+  }
+  return undefined;
+}
+
 /**
  * The marketplace's autoUpdate as Claude Code resolves it: an extraKnownMarketplaces
  * entry in managed, local, project, then user settings, then known_marketplaces.json
@@ -47,16 +62,11 @@ export async function autoUpdateSetting(
   marketplace,
   { configDir, cwd, managed = MANAGED_SETTINGS }
 ) {
-  const settingsFiles = [
-    managed,
-    cwd && path.join(cwd, ".claude", "settings.local.json"),
-    cwd && path.join(cwd, ".claude", "settings.json"),
-    path.join(configDir, "settings.json"),
-  ].filter(Boolean);
-  for (const file of settingsFiles) {
-    const value = (await readJsonOrNull(file))?.extraKnownMarketplaces?.[marketplace]?.autoUpdate;
-    if (typeof value === "boolean") return value;
-  }
+  const chosen = await firstSetting(
+    (settings) => settings?.extraKnownMarketplaces?.[marketplace]?.autoUpdate,
+    { configDir, cwd, managed }
+  );
+  if (chosen !== undefined) return chosen;
   const known = await readJsonOrNull(path.join(configDir, "plugins", "known_marketplaces.json"));
   const value = known?.[marketplace]?.autoUpdate;
   return typeof value === "boolean" ? value : undefined;

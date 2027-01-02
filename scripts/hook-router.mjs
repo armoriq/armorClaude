@@ -4,6 +4,7 @@ import { DaemonHandlerError, dispatchViaDaemon } from "./lib/daemon-client.mjs";
 import { appendDaemonLog } from "./lib/daemon-log.mjs";
 import { ensurePrivateDirSync } from "./lib/fs-store.mjs";
 import { launchLiveUsage, trackUsageSession } from "./lib/usage-sync-launch.mjs";
+import { pluginTurnedOff } from "./lib/plugin-stop.mjs";
 import { sessionOutput } from "./lib/relogin.mjs";
 
 async function readStdin() {
@@ -64,8 +65,11 @@ async function dispatchInDaemon(event, input, config) {
 let hookEvent = "";
 
 async function main() {
-  const config = loadConfig();
-  ensurePrivateDirSync(config.dataDir);
+  const loaded = loadConfig();
+  ensurePrivateDirSync(loaded.dataDir);
+  const config = (await pluginTurnedOff({ dataDir: loaded.dataDir }))
+    ? { ...loaded, daemonEnabled: false, usageSyncEnabled: false }
+    : loaded;
   const rawInput = await readStdin();
   if (!rawInput.trim()) {
     return;

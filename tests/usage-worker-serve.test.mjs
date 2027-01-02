@@ -30,13 +30,13 @@ process.stdout.write("registered\\n");
 setInterval(() => {}, 1000);
 `;
 
-async function startHarness(h, b, sessionId, viaShell = false) {
+async function startHarness(h, b, sessionId, viaShell = false, extraEnv = {}) {
   const input = JSON.stringify({ hook_event_name: "SessionStart", session_id: sessionId });
   const router = viaShell
     ? ["/bin/sh", ["-c", `"${process.execPath}" "${hookRouter}"; :`]]
     : [process.execPath, [hookRouter]];
   const child = spawn(process.execPath, ["-e", HARNESS, JSON.stringify([...router, input])], {
-    env: env(h, b.url, false),
+    env: { ...env(h, b.url, false), ...extraEnv },
     stdio: ["ignore", "pipe", "inherit"],
   });
   await new Promise((resolve) => child.stdout.once("data", resolve));
@@ -111,6 +111,35 @@ test("with no further hooks the worker retries a failed batch when due, uploads 
     assert.equal(sessionBatches(b, later).length > 0, true);
     const done = reportsOf(b, "discovery").at(-1);
     assert.deepEqual([done.phase, done.total], ["complete", 2]);
+  });
+});
+
+// regression: #679
+test("a worker whose plugin hooks stopped 30 minutes ago exits while Claude Code stays open", async () => {
+  await withServing(async (b, h, cleanup) => {
+    const harness = await startHarness(h, b, randomUUID(), false, {
+      ARMORCLAUDE_STOP_CHECK_MS: "200",
+    });
+    cleanup.push(harness.pid);
+    await until(() => alive(workerPid(h)), "the worker to start");
+    const worker = workerPid(h);
+    writeFileSync(path.join(contextDir(h), "hook.at"), String(Date.now() - 31 * 60_000));
+    await until(() => !alive(worker), "the worker to exit", 15_000);
+    assert.equal(alive(harness.pid), true);
+  });
+});
+
+// regression: #679
+test("hooks of a plugin turned off in Claude Code settings start no worker", async () => {
+  await withServing(async (b, h, cleanup) => {
+    const dataDir = path.join(h, "plugins", "data", "armorclaude-armoriq");
+    writeFileSync(
+      path.join(h, ".claude", "settings.json"),
+      JSON.stringify({ enabledPlugins: { "armorclaude@armoriq": false } })
+    );
+    const harness = await startHarness(h, b, randomUUID(), false, { CLAUDE_PLUGIN_DATA: dataDir });
+    cleanup.push(harness.pid);
+    assert.equal(existsSync(path.join(dataDir, "usage-live")), false);
   });
 });
 

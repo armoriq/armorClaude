@@ -35,8 +35,9 @@ import {
 import { DAEMON_VERSION } from "./lib/daemon-version.mjs";
 import { launchLiveUsage } from "./lib/usage-sync-launch.mjs";
 import { sessionOutput } from "./lib/relogin.mjs";
+import { HOOK_IDLE_MS, STOP_CHECK_MS, pluginStopReason } from "./lib/plugin-stop.mjs";
 
-const IDLE_TIMEOUT_MS = 30 * 60 * 1000; // 30 minutes
+const IDLE_TIMEOUT_MS = HOOK_IDLE_MS;
 const MAX_LINE_BYTES = 256 * 1024; // 256 KB per JSON message
 
 let config = loadConfig();
@@ -328,6 +329,14 @@ function syncUsageAfter(event, cfg, input) {
 
 let lastActivity = Date.now();
 const idleTimer = setInterval(() => {
+  const stop = pluginStopReason({ dataDir: config.dataDir, lastHookAt: lastActivity });
+  if (stop) {
+    process.stderr.write(
+      `[armorclaude-daemon] ${stop}, exiting pid=${process.pid} at=${new Date().toISOString()}\n`
+    );
+    shutdown(0);
+    return;
+  }
   try {
     capDaemonLog(daemonLogPath(config.dataDir));
   } catch (err) {
@@ -335,13 +344,7 @@ const idleTimer = setInterval(() => {
   }
   obsReleaseIdle(IDLE_TIMEOUT_MS);
   obsRetryBacklog();
-  if (Date.now() - lastActivity > IDLE_TIMEOUT_MS) {
-    process.stderr.write(
-      `[armorclaude-daemon] idle for ${IDLE_TIMEOUT_MS / 60_000} min, exiting pid=${process.pid} at=${new Date().toISOString()}\n`
-    );
-    shutdown(0);
-  }
-}, 60_000);
+}, STOP_CHECK_MS);
 idleTimer.unref();
 
 function bumpActivity() {
