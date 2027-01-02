@@ -139,6 +139,8 @@ test("hooks of a plugin turned off in Claude Code settings start no worker", asy
     );
     const harness = await startHarness(h, b, randomUUID(), false, { CLAUDE_PLUGIN_DATA: dataDir });
     cleanup.push(harness.pid);
+    const daemonPid = path.join(dataDir, "daemon.pid");
+    if (existsSync(daemonPid)) cleanup.push(Number(readFileSync(daemonPid, "utf8")));
     assert.equal(existsSync(path.join(dataDir, "usage-live")), false);
   });
 });

@@ -7,6 +7,7 @@ import {
   ensurePrivateDirSync,
   isAlive,
   openPrivateSync,
+  writePrivateFile,
   writePrivateFileSync,
 } from "./fs-store.mjs";
 
@@ -116,19 +117,21 @@ export function lastHookAt(dir) {
   }
 }
 
-function markHook(dir) {
+async function markHook(dir) {
   const now = Date.now();
   if (now - (lastHookAt(dir) ?? 0) < 60_000) return;
-  ensurePrivateDirSync(dir);
-  writePrivateFileSync(hookMark(dir), String(now));
+  await writePrivateFile(hookMark(dir), String(now));
 }
 
+// A plugin turned off in settings keeps its hooks in sessions opened earlier; those start no worker.
+const reportsUsage = (config) => Boolean(config?.usageSyncEnabled && !config.pluginOff);
+
 export async function trackUsageSession(event, input, config) {
-  if (!config?.usageSyncEnabled || !isSessionId(input?.session_id)) return;
+  if (!reportsUsage(config) || !isSessionId(input?.session_id)) return;
   const track = Object.hasOwn(TRACKED, event) ? TRACKED[event] : null;
   try {
     const dir = usageDir(config);
-    markHook(dir);
+    await markHook(dir);
     if (track) await track(config, input.session_id);
   } catch (err) {
     process.stderr.write(`[armorclaude] usage session tracking failed: ${err?.message ?? err}\n`);
@@ -136,7 +139,7 @@ export async function trackUsageSession(event, input, config) {
 }
 
 export function launchLiveUsage(config, input) {
-  if (!config?.usageSyncEnabled) return false;
+  if (!reportsUsage(config)) return false;
   const sessionId = input?.session_id;
   const transcript = liveTranscript(projectsDir(), sessionId, input?.transcript_path);
   if (!transcript) return false;

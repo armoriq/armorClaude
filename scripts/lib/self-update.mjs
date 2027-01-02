@@ -1,5 +1,5 @@
 import { spawn } from "node:child_process";
-import { mkdir, readFile, rename, writeFile } from "node:fs/promises";
+import { mkdir, readdir, readFile, rename, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 
@@ -38,10 +38,21 @@ export function installedFrom(pluginRoot) {
   return { marketplace: parts[at + 1], plugin: parts[at + 2], version: parts[at + 3] };
 }
 
+// Claude Code merges managed-settings.json, then managed-settings.d/*.json in name order; the last wins.
+async function managedFiles(managed) {
+  if (!managed) return [];
+  const dir = path.join(path.dirname(managed), "managed-settings.d");
+  const dropIns = (await readdir(dir).catch(() => []))
+    .filter((name) => name.endsWith(".json") && !name.startsWith("."))
+    .sort()
+    .reverse();
+  return [...dropIns.map((name) => path.join(dir, name)), managed];
+}
+
 /** The first boolean `pick` finds in managed, local, project, then user settings. */
 export async function firstSetting(pick, { configDir, cwd, managed = MANAGED_SETTINGS }) {
   const settingsFiles = [
-    managed,
+    ...(await managedFiles(managed)),
     cwd && path.join(cwd, ".claude", "settings.local.json"),
     cwd && path.join(cwd, ".claude", "settings.json"),
     path.join(configDir, "settings.json"),

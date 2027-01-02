@@ -41,6 +41,15 @@ for (const [label, files, off] of [
     { "user/settings.json": { [ID]: false }, "managed.json": { [ID]: true } },
     false,
   ],
+  [
+    "a managed drop-in turns it back on",
+    {
+      "user/settings.json": { [ID]: false },
+      "managed.json": { [ID]: false },
+      "managed-settings.d/20-team.json": { [ID]: true },
+    },
+    false,
+  ],
   ["only another plugin is off", { "user/settings.json": { "other@armoriq": false } }, false],
 ]) {
   test(`the plugin counts as off by Claude Code's settings precedence when ${label}`, async () => {
@@ -88,4 +97,17 @@ test("a session still running the hooks of a plugin turned off in settings keeps
     tool_input: { pattern: "*" },
   });
   assert.equal(out?.hookSpecificOutput?.permissionDecision, "deny", JSON.stringify(out));
+});
+
+// regression: #679
+test("a session start under a plugin turned off in settings does not say usage reporting was turned off", async (t) => {
+  const backend = await startBackend();
+  const root = await mkdtemp(path.join(os.tmpdir(), "aq-data-"));
+  const dataDir = path.join(root, "armorclaude-armoriq");
+  mkdirSync(dataDir);
+  const { hook, env } = await startHookSession(t, backend, { CLAUDE_PLUGIN_DATA: dataDir });
+  settingsTree(env.HOME, { ".claude/settings.json": { [ID]: false } });
+
+  const start = await hook({ hook_event_name: "SessionStart" });
+  assert.doesNotMatch(JSON.stringify(start ?? {}), /usage reporting is OFF/);
 });
