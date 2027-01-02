@@ -95,6 +95,9 @@ export const signedOutReason = (config) =>
 export const orgModeUnknownReason = () =>
   `ArmorClaude: ArmorIQ has not confirmed this org's enforcement mode, so tools that change files or run commands are blocked. Reads still work. Start a new session once ArmorIQ is reachable. If this keeps happening, run: ${statusCommand()}`;
 
+export const orgModeUnreachedNotice = () =>
+  `ArmorClaude: ArmorIQ could not be reached to confirm this org's Tools mode, so tool calls run without enforcement for now. ArmorClaude asks again every minute. If this keeps happening, run: ${statusCommand()}`;
+
 export async function decideV2(config, toolName, toolArgs, workspace) {
   const ir = await loadPolicyIr();
   if (typeof ir?.evaluate !== "function") {

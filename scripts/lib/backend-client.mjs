@@ -19,7 +19,8 @@ async function profileRequest(config, route, budget, body) {
     return { ok: res.status >= 200 && res.status < 300, status: res.status, data: res.data };
   } catch (err) {
     noteOutcome(config, err);
-    return { ok: false, reason: String(err?.message || err) };
+    const unreached = err?.name === "EdgeUnavailableError";
+    return { ok: false, unreached, reason: String(err?.message || err) };
   }
 }
 
