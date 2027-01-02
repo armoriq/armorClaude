@@ -105,11 +105,31 @@ const TRACKED = {
   Stop: (config, sessionId) => turnStore(usageDir(config)).stop(sessionId, Date.now()),
 };
 
-export async function trackUsageSession(event, input, config) {
-  const track = Object.hasOwn(TRACKED, event) ? TRACKED[event] : null;
-  if (!track || !config?.usageSyncEnabled || !isSessionId(input?.session_id)) return;
+const hookMark = (dir) => path.join(dir, "hook.at");
+
+/** When a hook of this login last ran, so the worker can tell the plugin stopped running. */
+export function lastHookAt(dir) {
   try {
-    await track(config, input.session_id);
+    return Number(readFileSync(hookMark(dir), "utf8")) || null;
+  } catch {
+    return null;
+  }
+}
+
+function markHook(dir) {
+  const now = Date.now();
+  if (now - (lastHookAt(dir) ?? 0) < 60_000) return;
+  ensurePrivateDirSync(dir);
+  writePrivateFileSync(hookMark(dir), String(now));
+}
+
+export async function trackUsageSession(event, input, config) {
+  if (!config?.usageSyncEnabled || !isSessionId(input?.session_id)) return;
+  const track = Object.hasOwn(TRACKED, event) ? TRACKED[event] : null;
+  try {
+    const dir = usageDir(config);
+    markHook(dir);
+    if (track) await track(config, input.session_id);
   } catch (err) {
     process.stderr.write(`[armorclaude] usage session tracking failed: ${err?.message ?? err}\n`);
   }

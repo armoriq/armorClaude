@@ -8,6 +8,8 @@ import { readJson, writeJson } from "./lib/fs-store.mjs";
 import { listSessions, projectsDir, sessionFingerprint, tryFileLock } from "./lib/live-usage.mjs";
 import { prepareUsage } from "./lib/usage-context.mjs";
 import { anySessionAnswers, liveSessions } from "./lib/usage-sessions.mjs";
+import { lastHookAt } from "./lib/usage-sync-launch.mjs";
+import { pluginStopReason, STOP_CHECK_MS } from "./lib/plugin-stop.mjs";
 import {
   captureChanges,
   clearQueue,
@@ -238,14 +240,23 @@ async function tick(job) {
   return job.retryInMs ?? INTERVAL_MS;
 }
 
-function exitWhenClosed(job, lockPath) {
-  if (anySessionAnswers(job.dir)) return;
-  log("the last session closed, exiting");
+function exitNow(lockPath, why) {
+  log(`${why}, exiting`);
   try {
     if (readFileSync(lockPath, "utf8").trim() === String(process.pid)) unlinkSync(lockPath);
   } finally {
     process.exit(0);
   }
+}
+
+function exitWhenClosed(job, lockPath) {
+  if (!anySessionAnswers(job.dir)) exitNow(lockPath, "the last session closed");
+}
+
+function exitWhenPluginStopped(job, lockPath, startedAt) {
+  const lastHook = lastHookAt(job.dir) ?? startedAt;
+  const why = pluginStopReason({ dataDir: job.config.dataDir, lastHookAt: lastHook });
+  if (why) exitNow(lockPath, why);
 }
 
 async function sameLogin(job) {
@@ -256,7 +267,9 @@ async function sameLogin(job) {
 }
 
 async function serve(job, lockPath) {
+  const startedAt = Date.now();
   const watch = setInterval(() => exitWhenClosed(job, lockPath), WATCH_MS);
+  const stopped = setInterval(() => exitWhenPluginStopped(job, lockPath, startedAt), STOP_CHECK_MS);
   try {
     for (;;) {
       if (!(await liveSessions(job.dir))) return log("no live session left, exiting");
@@ -265,6 +278,7 @@ async function serve(job, lockPath) {
     }
   } finally {
     clearInterval(watch);
+    clearInterval(stopped);
   }
 }
 
