@@ -7,6 +7,8 @@ import { ensurePrivateDir, writePrivateFile } from "./fs-store.mjs";
 const ORG_MODES = new Set(["shadow", "enforce"]);
 
 const modeFile = (dataDir) => path.join(dataDir, "org-mode.json");
+const missFile = (dataDir) => path.join(dataDir, "org-mode-miss.json");
+const MODE_RETRY_MS = 60_000;
 
 function savedOrg(dataDir) {
   try {
@@ -30,11 +32,6 @@ export function orgModeCachedFor(dataDir, login) {
   return Boolean(login) && saved.login === login && ORG_MODES.has(saved.mode);
 }
 
-export function orgModeCachedByOther(dataDir, login) {
-  const saved = savedOrg(dataDir);
-  return Boolean(login && saved.login) && saved.login !== login && ORG_MODES.has(saved.mode);
-}
-
 export const orgModeForced = (env = process.env) => env.ARMORIQ_ORG_MODE?.trim() === "enforce";
 
 export function orgMonitorFor(dataDir, env = process.env, login) {
@@ -55,6 +52,29 @@ export function monitorAfterFetch(config) {
   if (config.unconfigured || config.orgModeForced || !fetched) return Boolean(config.orgMonitor);
   return fetched !== "enforce";
 }
+
+/** The last failed pull of this login's mode: when, and whether ArmorIQ could not be reached. */
+export function orgModeMissFor(dataDir, login) {
+  try {
+    const miss = JSON.parse(readFileSync(missFile(dataDir), "utf8"));
+    return miss.login === login
+      ? { at: Date.parse(miss.at), unreached: miss.unreached === true }
+      : null;
+  } catch {
+    return null;
+  }
+}
+
+export function orgModeRetryDue(miss, now = Date.now()) {
+  const age = now - (miss?.at ?? Number.NaN);
+  return !(age >= 0 && age < MODE_RETRY_MS);
+}
+
+export const saveOrgModeMiss = (dataDir, login, unreached) =>
+  writePrivateFile(
+    missFile(dataDir),
+    JSON.stringify({ login, unreached: unreached === true, at: new Date().toISOString() })
+  );
 
 export async function saveOrgMode(dataDir, mode, notices = false, login) {
   if (!ORG_MODES.has(mode)) return;

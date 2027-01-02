@@ -2594,7 +2594,12 @@ export async function syncActivePolicyFromBackend(config, budget = "command") {
 
   const result = await pullProfilesFromBackend(config, budget);
   if (!result.ok)
-    return { ok: false, changed: false, reason: result.reason || `HTTP ${result.status}` };
+    return {
+      ok: false,
+      changed: false,
+      unreached: Boolean(result.unreached || result.status >= 500),
+      reason: result.reason || `HTTP ${result.status}`,
+    };
   await saveOrgMode(config.dataDir, result.mode ?? "shadow", result.notices, config.orgModeLogin);
 
   const active = result.profiles.find((p) => p?.policy);

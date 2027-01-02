@@ -41,7 +41,7 @@ const MODE_NOTES = {
 };
 
 export const toolsMode = (config) =>
-  config.orgModeUnknown || config.unconfigured
+  config.orgModeUnknown || config.unconfigured || config.orgModeUnreached
     ? null
     : config.orgMonitor
       ? config.orgMonitorNotices

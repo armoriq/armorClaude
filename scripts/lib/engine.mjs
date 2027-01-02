@@ -72,18 +72,21 @@ import {
   activeV2PolicyNames,
   decideV2,
   orgModeUnknownReason,
+  orgModeUnreachedNotice,
   resolveV2Hold,
   signedOutReason,
 } from "./v2-decision.mjs";
 import {
   dropWouldBe,
   monitorAfterFetch,
-  orgModeCachedByOther,
   orgModeCachedFor,
+  orgModeMissFor,
+  orgModeRetryDue,
   orgModeUnknownFor,
   orgMonitorFor,
   orgMonitorNoticesFor,
   rememberWouldBe,
+  saveOrgModeMiss,
   takeWouldBe,
 } from "./org-mode.mjs";
 import { evaluateOpa } from "./opa-client.mjs";
@@ -480,8 +483,9 @@ async function startSession(input, config) {
     }
     syncActivePolicyFromBackend(config, "hook").catch(() => {});
   } else if (config.apiKey) {
+    let pulled = {};
     try {
-      const pulled = await syncActivePolicyFromBackend(config, "hook");
+      pulled = await syncActivePolicyFromBackend(config, "hook");
       if (pulled.ok && pulled.changed) {
         syncNote =
           pulled.dropped === "restored"
@@ -496,6 +500,8 @@ async function startSession(input, config) {
     } catch (err) {
       debugLog(config, `policy sync error: ${err?.message || err}`);
     }
+    if (!orgModeCachedFor(config.dataDir, config.orgModeLogin))
+      await saveOrgModeMiss(config.dataDir, config.orgModeLogin, pulled.unreached).catch(() => {});
   }
 
   debugLog(config, `session started: ${sessionId}, mode=${config.mode}`);
@@ -599,7 +605,8 @@ export async function handleUserPromptExpansion(input, config) {
   return null;
 }
 
-export async function handleUserPromptSubmit(input, config) {
+export async function handleUserPromptSubmit(input, loadedConfig) {
+  const config = await withOwnOrgMode(loadedConfig);
   const result = await promptSubmit(input, config);
   if (!input?.session_id) return result;
   const notice = await selfUpdateOnHook({ dataDir: config.dataDir, check: false });
@@ -697,12 +704,25 @@ async function policyFileProblem(config, error) {
   return error;
 }
 
+async function pullOrgMode(config) {
+  const { dataDir, orgModeLogin: login } = config;
+  const pulled = await syncActivePolicyFromBackend(config, "hook").catch(() => ({}));
+  if (!orgModeCachedFor(dataDir, login))
+    await saveOrgModeMiss(dataDir, login, pulled.unreached).catch(() => {});
+}
+
+/** A login ArmorIQ could not be reached for runs its calls as Monitor does, with one warning. */
+function withUnreachedPosture(config) {
+  if (!config.apiKey || !config.orgModeUnknown) return config;
+  if (!orgModeMissFor(config.dataDir, config.orgModeLogin)?.unreached) return config;
+  return { ...config, ...loginEnforcement(config.apiKey, true, false), orgModeUnreached: true };
+}
+
 async function withOwnOrgMode(config) {
   if (!config.apiKey || !config.orgModeUnknown) return config;
-  if (!orgModeCachedByOther(config.dataDir, config.orgModeLogin)) return config;
-  await syncActivePolicyFromBackend(config, "hook").catch(() => {});
   const { dataDir, orgModeLogin: login } = config;
-  return {
+  if (orgModeRetryDue(orgModeMissFor(dataDir, login))) await pullOrgMode(config);
+  return withUnreachedPosture({
     ...config,
     ...loginEnforcement(
       config.apiKey,
@@ -710,12 +730,24 @@ async function withOwnOrgMode(config) {
       orgModeUnknownFor(dataDir, {}, login)
     ),
     orgMonitorNotices: orgMonitorNoticesFor(dataDir, {}, login),
-  };
+  });
+}
+
+async function modeUnreachedWarning(sessionId, config) {
+  if (!config.orgModeUnreached || !sessionId) return null;
+  const runtimeState = await loadRuntimeState(config.runtimeFile);
+  if (getSession(runtimeState, sessionId)?.modeUnreachedWarned) return null;
+  upsertSession(runtimeState, sessionId, { modeUnreachedWarned: true });
+  await saveRuntimeState(config.runtimeFile, runtimeState);
+  return orgModeUnreachedNotice();
 }
 
 export async function handlePreToolUse(input, loadedConfig) {
   const config = await withOwnOrgMode(loadedConfig);
-  const output = await preToolUse(input, config);
+  const output = withNotice(
+    await preToolUse(input, config),
+    await modeUnreachedWarning(input?.session_id, config)
+  );
   const note = input?.session_id ? await modeChangeNote(input.session_id, config) : null;
   return note ? { ...output, [MODE_NOTE]: note } : output;
 }
@@ -1312,7 +1344,8 @@ async function handleExitPlanModeCapture(input, sessionId, config) {
   return null;
 }
 
-export async function handlePostToolUse(input, config) {
+export async function handlePostToolUse(input, loadedConfig) {
+  const config = withUnreachedPosture(loadedConfig);
   const policySourceOfCall = takePolicySource(input);
   if (!config.auditEnabled || !config.apiKey) {
     return null;
@@ -1379,7 +1412,8 @@ export async function handlePostToolUse(input, config) {
   return null;
 }
 
-export async function handlePostToolUseFailure(input, config) {
+export async function handlePostToolUseFailure(input, loadedConfig) {
+  const config = withUnreachedPosture(loadedConfig);
   const policySourceOfCall = takePolicySource(input);
   if (!config.auditEnabled || !config.apiKey) {
     return null;

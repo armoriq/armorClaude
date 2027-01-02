@@ -1,6 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { readFile, rm, writeFile } from "node:fs/promises";
+import { existsSync } from "node:fs";
+import { readFile, rename, rm, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { loginTag } from "../scripts/lib/audit-wal.mjs";
 import { savePolicyState } from "../scripts/lib/policy.mjs";
@@ -119,15 +120,12 @@ test("an org that says Enforce blocks the call", async (t) => {
   assert.equal(out.hookSpecificOutput.permissionDecision, "deny");
 });
 
-for (const [label, status, active, loseModeFile] of [
-  ["cannot fetch its mode on the first session", 500, {}, false],
-  ["sends a mode the plugin does not know", 200, { enforcementMode: "block" }, false],
-  ["confirmed Enforce and then lost its mode file", 200, { enforcementMode: "enforce" }, true],
+for (const [label, status, active] of [
+  ["sends a mode the plugin does not know", 200, { enforcementMode: "block" }],
 ]) {
   // regression: #13
   test(`an org that ${label} blocks calls that change things, reports them, and still runs reads`, async (t) => {
-    const { hook, backend, dataDir } = await orgSession(t, active, status);
-    if (loseModeFile) await rm(path.join(dataDir, "org-mode.json"));
+    const { hook, backend } = await orgSession(t, active, status);
     const pre = (tool_name, tool_input) =>
       hook({
         hook_event_name: "PreToolUse",
@@ -159,20 +157,94 @@ for (const [label, status, active, loseModeFile] of [
   });
 }
 
+// regression: #13
+test("an org that confirmed Enforce and then lost its mode file asks for it again and keeps enforcing", async (t) => {
+  const { hook, dataDir } = await orgSession(t, { enforcementMode: "enforce" });
+  await rm(path.join(dataDir, "org-mode.json"));
+  const bash = await hook({
+    hook_event_name: "PreToolUse",
+    tool_name: "Bash",
+    tool_input: { command: "ls" },
+  });
+  assert.equal(bash?.hookSpecificOutput?.permissionDecision, "deny", JSON.stringify(bash));
+  assert.doesNotMatch(bash.hookSpecificOutput.permissionDecisionReason, /has not confirmed/);
+  const saved = JSON.parse(await readFile(path.join(dataDir, "org-mode.json"), "utf8"));
+  assert.equal(saved.mode, "enforce");
+});
+
+// regression: #678
+test("an org whose mode ArmorIQ cannot give runs calls, warns once in the session, and reports them", async (t) => {
+  const { hook, backend } = await orgSession(t, {}, 500);
+  const call = (tool_name, tool_input) => ({
+    tool_name,
+    tool_input,
+    tool_use_id: `use-${tool_name}`,
+  });
+  const bashCall = call("Bash", { command: "ls" });
+  const writeCall = call("Write", { file_path: "/tmp/x", content: "x" });
+
+  const bash = await hook({ hook_event_name: "PreToolUse", ...bashCall });
+  assert.notEqual(bash?.hookSpecificOutput?.permissionDecision, "deny", JSON.stringify(bash));
+  assert.match(bash?.systemMessage ?? "", /could not be reached to confirm this org's Tools mode/);
+  await hook({ hook_event_name: "PostToolUse", ...bashCall, tool_response: { ok: true } });
+  const write = await hook({ hook_event_name: "PreToolUse", ...writeCall });
+  assert.notEqual(write?.hookSpecificOutput?.permissionDecision, "deny", JSON.stringify(write));
+  assert.doesNotMatch(JSON.stringify(write), /could not be reached/);
+  await hook({ hook_event_name: "PostToolUse", ...writeCall, tool_response: { ok: true } });
+
+  await hook({ hook_event_name: "Stop" });
+  await waitFor(() => backend.auditRows.length === 2, 15_000, "one row per call");
+  assert.deepEqual(
+    backend.auditRows.map((r) => [r.tool, r.status]),
+    [
+      ["Bash", "success"],
+      ["Write", "success"],
+    ]
+  );
+});
+
+for (const [label, status, body] of [
+  ["rejects the key", 401, { code: "key_rejected" }],
+  ["says the plugin is outdated", 403, { code: "client_outdated" }],
+  ["says the quota is used up", 402, {}],
+]) {
+  // regression: #678
+  test(`an org whose ArmorIQ ${label} when asked for the mode still blocks writes`, async (t) => {
+    const { hook } = await orgSession(t, body, status);
+    const bash = await hook({
+      hook_event_name: "PreToolUse",
+      tool_name: "Bash",
+      tool_input: { command: "ls" },
+    });
+    assert.equal(bash?.hookSpecificOutput?.permissionDecision, "deny", JSON.stringify(bash));
+    assert.doesNotMatch(JSON.stringify(bash), /could not be reached/);
+  });
+}
+
+// regression: #678
+test("a login made while a session is open fetches the org mode at the next call", async (t) => {
+  const backend = await startBackend({
+    "GET /v1/policy/profiles/active": () => [
+      200,
+      { version: 1, policy: null, enforcementMode: "shadow" },
+    ],
+  });
+  const { hook, env, dataDir } = await startHookSession(t, backend, { ARMORIQ_ORG_MODE: "" });
+  const credentials = path.join(env.HOME, ".armoriq", "credentials.json");
+  await rename(credentials, `${credentials}.away`);
+  await hook({ hook_event_name: "SessionStart" });
+  assert.equal(existsSync(path.join(dataDir, "org-mode.json")), false);
+  await rename(`${credentials}.away`, credentials);
+
+  const bash = await hook({
+    hook_event_name: "PreToolUse",
+    tool_name: "Bash",
+    tool_input: { command: "ls" },
+  });
+  assert.equal(bash, null, JSON.stringify(bash));
+});
+
 for (const [label, cachedMode, pull, check] of [
-  [
-    "runs a call on the Monitor mode another login cached while its own pull hangs",
-    "shadow",
-    () => "hang",
-    async ({ hook }) => {
-      const glob = await hook({
-        hook_event_name: "PreToolUse",
-        tool_name: "Glob",
-        tool_input: { pattern: "*" },
-      });
-      assert.equal(glob?.hookSpecificOutput?.permissionDecision, "deny", JSON.stringify(glob));
-    },
-  ],
   [
     "starts on the Enforce mode another login cached instead of waiting for its own",
     "enforce",
