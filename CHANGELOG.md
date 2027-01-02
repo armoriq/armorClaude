@@ -14,6 +14,13 @@ Changes to the ArmorClaude plugin, newest first. A stable install picks up code 
 - fix: a newly registered plan replaces the old one from the next call on, also when that call is blocked (#571)
 - fix: a plan registered after the session's token expired gets a new token, so the session is no longer blocked for up to an hour (#665)
 - fix: an MCP server whose name holds an underscore is recognised, so its tools go through the server approval gate (#571)
+- fix: a failed call with a long error leaves its audit row, with the error cut; text that is not plain ASCII keeps its preview when a row is cut (#307)
+- fix: a session that only reads after registering a plan gets its token and its audit rows, and in Enforce a call that ends before the token arrives leaves a row too (#433)
+- fix: a policy change no longer resets the hourly mint limit or files a second approval for a held call (#663)
+- fix: a session whose token expired more than an hour ago keeps its plan and its turn count
+- fix: the policy check of a replaced plan no longer blocks calls of the new one
+- a call's own argument named `armoriq_plan` or `armoriq_policy` is kept in its audit row as `arg:armoriq_plan` or `arg:armoriq_policy`, so it is never taken for ArmorClaude's record
+- the plan capture on leaving plan mode is gone; it never found the plan file (#664)
 - `dev` runs on `@armoriq/sdk-dev` 1.3.0, installed under the name `@armoriq/sdk`. Its CLI is `armoriq-dev` (#571)
 - Plans guessed from a plan file's prose are gone. A session open across the update registers its plan again (#571)
 

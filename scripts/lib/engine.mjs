@@ -35,13 +35,7 @@ import {
 } from "./keeper-session.mjs";
 import { PolicyFileError, computePolicyHash, evaluatePolicy, loadPolicyState } from "./policy.mjs";
 import { normalizePolicyIr } from "./policy-ir.mjs";
-import {
-  INTENT_PLAN_FORMAT,
-  INTENT_PLAN_ZOD,
-  planFromCall,
-  planFromIntent,
-} from "./intent-schema.mjs";
-import { extractPlanJsonBlock, resolvePlanFilePath } from "./planner.mjs";
+import { INTENT_PLAN_FORMAT, planFromCall } from "./intent-schema.mjs";
 import { localOnly, loginEnforcement, notSignedIn, withBackendPosture } from "./config.mjs";
 import { capabilityOf } from "./backend-posture.mjs";
 import { sessionToken } from "./trust-ops.mjs";
@@ -352,7 +346,9 @@ function withWouldBe(dto, wouldBe) {
     ...dto,
     would_be: wouldBe.action,
     would_be_code: wouldBe.code ?? null,
-    would_be_reason: redactSecrets(String(wouldBe.reason ?? "")).slice(0, 1000),
+    would_be_reason: redactSecrets(String(wouldBe.reason ?? ""))
+      .slice(0, 1000)
+      .toWellFormed(),
   };
 }
 
@@ -785,8 +781,13 @@ async function logShadowVerdicts(config, toolName, shadow) {
 
 function auditInput(inputs, source, plan, call) {
   const fault = plan ? planFaultOf(plan, call) : null;
+  // The two names below are the plugin's; a call's own argument with such a name is kept as "arg:<name>".
+  const own = Object.entries(redactSecrets(inputs)).map(([name, value]) => [
+    /^(arg:)*armoriq_(plan|policy)$/.test(name) ? `arg:${name}` : name,
+    value,
+  ]);
   return {
-    ...redactSecrets(inputs),
+    ...Object.fromEntries(own),
     ...(source && { armoriq_policy: source }),
     ...(fault && { armoriq_plan: fault }),
   };
@@ -857,16 +858,101 @@ async function auditBlocked(input, config, code, source, v2) {
   }
 }
 
+async function waitingPlan(config, sessionId) {
+  for (const file of [sessionId && `pending-plan.${sessionId}.json`, "pending-plan.json"]) {
+    const pendingPath = file && path.join(config.dataDir, file);
+    const pending = pendingPath ? await readJson(pendingPath, null) : null;
+    if (pending?.plan) return { pending, pendingPath };
+  }
+  return {};
+}
+
+/** The session's plan for this call: a newly registered one is taken in, and a token asked for. */
+async function takePlan(config, runtimeState, sessionId) {
+  // Auto-reload on credential change: if the cached token was minted with
+  // a different API key than the one currently configured, discard it so
+  // the mint path runs fresh below. Otherwise a new `armoriq login` silently
+  // has no effect until the token expires.
+  const priorSession = getSession(runtimeState, sessionId);
+  if (priorSession) revokeOtherLoginToken(config, priorSession);
+  const keyChanged = Boolean(priorSession && invalidateTokenOnKeyChange(priorSession, config));
+  if (keyChanged) {
+    debugLog(config, "API key changed (prefix differs); discarded cached token for fresh mint");
+    delete priorSession.keeper;
+    await saveRuntimeState(config.runtimeFile, runtimeState);
+  }
+
+  dropOldPlan(priorSession);
+
+  // --- Consume pending plan from register_intent_plan MCP tool ---
+  // Always consume if a pending file exists — the MCP handler only writes
+  // it when Claude has registered a NEW plan, and stale plans must be
+  // overwritten so each prompt gets its own plan boundary.
+  const { pending, pendingPath } = await waitingPlan(config, sessionId);
+  let renewExpired = false;
+  if (pending?.plan) {
+    // A new plan on an active token is re-anchored by the daemon's keeper (keeperRequest below).
+    // A plan from register_intent_plan has no token (the keeper mints), so the session's token
+    // stays until the keeper replaces it. An expired token cannot be re-anchored: it is dropped here
+    // and the plan gets a new mint.
+    renewExpired = tokenExpired(getSession(runtimeState, sessionId));
+    upsertSession(runtimeState, sessionId, {
+      ...(renewExpired ? { intentTokenRaw: "", expiresAt: 0 } : {}),
+      plan: pending.plan,
+      planTrigger: pending.trigger,
+      planCaptured: false,
+    });
+    await saveRuntimeState(config.runtimeFile, runtimeState);
+    await unlink(pendingPath).catch(() => {});
+    debugLog(config, "consumed pending plan from register_intent_plan");
+  }
+
+  // --- Static policy evaluation ---
+  const policyState = await loadPolicyState(config.policyFile);
+  const currentPolicyHash = computePolicyHash(policyState.policy);
+  // "All Allow" policy (including no confirmed policy) => intent is captured
+  // but never blocks: no plan gate, no drift, expiry or proof denies. Any
+  // policy with a deny/require_approval keeps full enforcement.
+  const allowAll = isFrictionlessAllowPolicy(policyState.policy);
+
+  // --- Intent token verification ---
+  // Reuse the runtimeState loaded above instead of re-reading from disk.
+  const session = dropOldPlan(getSession(runtimeState, sessionId)) || {};
+  let forceMint = keyChanged || renewExpired;
+  if (invalidateTokenOnPolicyChange(session, currentPolicyHash)) {
+    debugLog(config, "Policy hash changed; discarded cached intent token for fresh verification");
+    upsertSession(runtimeState, sessionId, session);
+    forceMint = true;
+  }
+  const localPlan = session.plan;
+  const asksForToken = config.apiKey && !(allowAll && session.intentRequestFailed);
+  const askForToken = (plan) => {
+    const trigger = localPlan ? session.planTrigger : turnTrigger(session);
+    const keeper = keeperRequest(session, plan, {
+      trigger,
+      force: forceMint,
+      login: keeperLogin(config),
+    });
+    if (!keeper) return false;
+    upsertSession(runtimeState, sessionId, {
+      keeper,
+      policyHash: currentPolicyHash,
+      ...(keeper.state.token ? { intentTokenRaw: JSON.stringify(keeper.state.token) } : {}),
+      ...(localPlan ? {} : { plan, planTrigger: trigger, planCaptured: true }),
+    });
+    return true;
+  };
+  // Asked for before anything can block the call. The keeper writes the plan it works on back into
+  // the session, so until it has the new plan it would put the replaced one back.
+  if (localPlan && asksForToken && askForToken(localPlan)) {
+    await saveRuntimeState(config.runtimeFile, runtimeState);
+  }
+  return { session, localPlan, policyState, allowAll, asksForToken, askForToken };
+}
+
 async function sessionPlanCheck(config, sessionId) {
   const file = planCheckFile(config.runtimeFile, sessionId);
   if (!file) return null;
-  for (const pendingPath of [
-    path.join(config.dataDir, `pending-plan.${sessionId}.json`),
-    path.join(config.dataDir, "pending-plan.json"),
-  ]) {
-    // A new plan is waiting, so the check of the plan before it no longer applies.
-    if ((await readJson(pendingPath, null))?.plan) return null;
-  }
   return readJson(file, null);
 }
 
@@ -979,11 +1065,6 @@ async function decidePreToolUse(input, config, ctx = {}) {
     }
   }
 
-  // --- ExitPlanMode interception: capture the plan, then allow ---
-  if (norm === "exitplanmode") {
-    return await handleExitPlanModeCapture(input, sessionId, config);
-  }
-
   // Side-effect-free tools skip the pipeline. Bash, Edit, Write and NotebookEdit
   // must never be added here: they mutate state and would bypass enforcement.
   const coordinationTools = new Set([
@@ -1022,6 +1103,8 @@ async function decidePreToolUse(input, config, ctx = {}) {
 
   const readOnlyPolicyTools = new Set(["read", "grep", "glob", "websearch", "webfetch"]);
   if (readOnlyPolicyTools.has(norm) && v2?.action !== "hold") {
+    if ((await waitingPlan(config, sessionId)).pending)
+      await takePlan(config, await loadRuntimeState(config.runtimeFile), sessionId);
     const safePolicyState = await loadPolicyState(config.policyFile);
     const safePolicyDecision = await evaluateConfiguredPolicy(
       config,
@@ -1071,93 +1154,12 @@ async function decidePreToolUse(input, config, ctx = {}) {
     }
   }
 
-  // Auto-reload on credential change: if the cached token was minted with
-  // a different API key than the one currently configured, discard it so
-  // the mint path runs fresh below. Otherwise a new `armoriq login` silently
-  // has no effect until the token expires.
-  const priorSession = getSession(runtimeState, sessionId);
-  if (priorSession) revokeOtherLoginToken(config, priorSession);
-  const keyChanged = Boolean(priorSession && invalidateTokenOnKeyChange(priorSession, config));
-  if (keyChanged) {
-    debugLog(config, "API key changed (prefix differs); discarded cached token for fresh mint");
-    delete priorSession.keeper;
-    await saveRuntimeState(config.runtimeFile, runtimeState);
-  }
-
-  dropOldPlan(priorSession);
-
-  // --- Consume pending plan from register_intent_plan MCP tool ---
-  // Always consume if a pending file exists — the MCP handler only writes
-  // it when Claude has registered a NEW plan, and stale plans must be
-  // overwritten so each prompt gets its own plan boundary.
-  const sessionPendingPath = sessionId
-    ? path.join(config.dataDir, `pending-plan.${sessionId}.json`)
-    : null;
-  const legacyPendingPath = path.join(config.dataDir, "pending-plan.json");
-  let pendingPath = sessionPendingPath;
-  let pending = sessionPendingPath ? await readJson(sessionPendingPath, null) : null;
-  if (!pending) {
-    pending = await readJson(legacyPendingPath, null);
-    pendingPath = legacyPendingPath;
-  }
-  let renewExpired = false;
-  if (pending?.plan) {
-    // A new plan on an active token is re-anchored by the daemon's keeper (keeperRequest below).
-    // A plan from register_intent_plan has no token (the keeper mints), so the session's token
-    // stays until the keeper replaces it. An expired token cannot be re-anchored: it is dropped here
-    // and the plan gets a new mint.
-    renewExpired = tokenExpired(getSession(runtimeState, sessionId));
-    upsertSession(runtimeState, sessionId, {
-      ...(renewExpired ? { intentTokenRaw: "", expiresAt: 0 } : {}),
-      plan: pending.plan,
-      planTrigger: pending.trigger,
-      planCaptured: false,
-    });
-    await saveRuntimeState(config.runtimeFile, runtimeState);
-    await unlink(pendingPath).catch(() => {});
-    debugLog(config, "consumed pending plan from register_intent_plan");
-  }
-
-  // --- Static policy evaluation ---
-  const policyState = await loadPolicyState(config.policyFile);
-  const currentPolicyHash = computePolicyHash(policyState.policy);
-  // "All Allow" policy (including no confirmed policy) => intent is captured
-  // but never blocks: no plan gate, no drift, expiry or proof denies. Any
-  // policy with a deny/require_approval keeps full enforcement.
-  const allowAll = isFrictionlessAllowPolicy(policyState.policy);
+  const { session, localPlan, policyState, allowAll, asksForToken, askForToken } = await takePlan(
+    config,
+    runtimeState,
+    sessionId
+  );
   const enforceIntent = config.intentRequired && !allowAll;
-
-  // --- Intent token verification ---
-  // Reuse the runtimeState loaded above instead of re-reading from disk.
-  const session = dropOldPlan(getSession(runtimeState, sessionId)) || {};
-  let forceMint = keyChanged || renewExpired;
-  if (invalidateTokenOnPolicyChange(session, currentPolicyHash)) {
-    debugLog(config, "Policy hash changed; discarded cached intent token for fresh verification");
-    upsertSession(runtimeState, sessionId, session);
-    forceMint = true;
-  }
-  const localPlan = session.plan;
-  const asksForToken = config.apiKey && !(allowAll && session.intentRequestFailed);
-  const askForToken = (plan) => {
-    const trigger = localPlan ? session.planTrigger : turnTrigger(session);
-    const keeper = keeperRequest(session, plan, {
-      trigger,
-      force: forceMint,
-      login: keeperLogin(config),
-    });
-    if (!keeper) return false;
-    upsertSession(runtimeState, sessionId, {
-      keeper,
-      policyHash: currentPolicyHash,
-      ...(localPlan ? {} : { plan, planTrigger: trigger, planCaptured: true }),
-    });
-    return true;
-  };
-  // Asked for before anything can block the call. The keeper writes the plan it works on back into
-  // the session, so until it has the new plan it would put the replaced one back.
-  if (localPlan && asksForToken && askForToken(localPlan)) {
-    await saveRuntimeState(config.runtimeFile, runtimeState);
-  }
 
   // --- Policy evaluation: dispatch based on enforcement engine ---
   let policyDecision = await evaluateConfiguredPolicy(config, policyState, toolName, toolInput);
@@ -1214,7 +1216,10 @@ async function decidePreToolUse(input, config, ctx = {}) {
     }
   }
 
-  const denial = planCheckDenial(tokenPlanCheck(session.intentTokenRaw), toolName);
+  const denial = planCheckDenial(
+    tokenPlanCheck(getSession(runtimeState, sessionId)?.intentTokenRaw),
+    toolName
+  );
   if (denial && !allowAll) {
     const blocked = await planCheckBlocked(config, denial);
     if (blocked) return blocked;
@@ -1265,53 +1270,6 @@ async function decidePreToolUse(input, config, ctx = {}) {
   return billingNotice ? allowWithNotice(billingNotice) : null;
 }
 
-async function handleExitPlanModeCapture(input, sessionId, config) {
-  const runtimeState = await loadRuntimeState(config.runtimeFile);
-  const session = dropOldPlan(getSession(runtimeState, sessionId)) || {};
-
-  try {
-    const planFilePath = resolvePlanFilePath(input);
-    if (planFilePath) {
-      const { readFile } = await import("node:fs/promises");
-      const content = await readFile(planFilePath, "utf8");
-      const parsed = INTENT_PLAN_ZOD.safeParse(extractPlanJsonBlock(content));
-      const stated = parsed.success && planFromIntent(parsed.data, config.mcpName);
-      if (stated.ok) {
-        const { plan } = stated;
-        debugLog(config, `captured plan from ExitPlanMode: ${plan.steps.length} steps`);
-
-        session.plan = plan;
-        session.planTrigger = turnTrigger(session);
-        session.planCaptured = false;
-        if (config.apiKey) {
-          const policyState = await loadPolicyState(config.policyFile);
-          const policyHash = computePolicyHash(policyState.policy);
-          const expired = tokenExpired(session);
-          if (revokeOtherLoginToken(config, session) || expired) {
-            session.intentTokenRaw = "";
-            session.expiresAt = 0;
-          }
-          const keeper = keeperRequest(session, plan, {
-            trigger: session.planTrigger,
-            force: expired,
-            login: keeperLogin(config),
-          });
-          if (keeper) session.keeper = keeper;
-          session.policyHash = policyHash;
-        }
-        upsertSession(runtimeState, sessionId, session);
-
-        await saveRuntimeState(config.runtimeFile, runtimeState);
-      }
-    }
-  } catch (error) {
-    debugLog(config, `ExitPlanMode capture error: ${error}`);
-  }
-
-  // Always allow ExitPlanMode to proceed
-  return null;
-}
-
 export async function handlePostToolUse(input, config) {
   const policySourceOfCall = takePolicySource(input);
   if (!config.auditEnabled || !config.apiKey) {
@@ -1349,6 +1307,7 @@ export async function handlePostToolUse(input, config) {
       };
     } else {
       if (
+        !session.plan &&
         !config.orgMonitor &&
         !isFrictionlessAllowPolicy((await loadPolicyState(config.policyFile)).policy)
       )
@@ -1398,7 +1357,7 @@ export async function handlePostToolUseFailure(input, config) {
 
     const intentTokenRaw = session.intentTokenRaw || "";
     const wouldBe = config.orgMonitor ? await takeWouldBe(config.dataDir, input) : null;
-    if (!intentTokenRaw && !config.orgMonitor) return null;
+    if (!intentTokenRaw && !session.plan && !config.orgMonitor) return null;
 
     const inputs = sanitizeParams(input.tool_input, config.sanitize);
     const used = auditedSteps(session, intentTokenRaw);

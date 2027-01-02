@@ -194,6 +194,27 @@ test("handlePostToolUse records a session-scoped audit in all-allow mode (no tok
   assert.equal(row.step_index, -1);
 });
 
+// regression: #433
+test("in Enforce a call that ends before its plan's token arrives still leaves a row", async () => {
+  const tmp = await mkdtemp(path.join(os.tmpdir(), "armorclaude-test-"));
+  const config = buildConfig(tmp, { auditEnabled: true, apiKey: "test-key" });
+  const statements = [{ id: "deny-bash", effect: "forbid", action: { type: "tool", eq: "Bash" } }];
+  await savePolicyState(config.policyFile, {
+    version: 1,
+    policy: { schemaVersion: "armor.policy.v1", defaults: { decision: "allow" }, statements },
+  });
+  const state = await loadRuntimeState(config.runtimeFile);
+  upsertSession(state, "s1", { plan: boundPlan("read", ["Read"]) });
+  await saveRuntimeState(config.runtimeFile, state);
+  const call = { session_id: "s1", tool_name: "Read", tool_input: {} };
+  await handlePostToolUse({ ...call, tool_response: {} }, config);
+  await handlePostToolUseFailure({ ...call, error: "no such file" }, config);
+  assert.deepEqual(
+    queuedRows(config).map((row) => row.status),
+    ["success", "failed"]
+  );
+});
+
 test("handlePostToolUse still skips audit with no token when NOT all-allow (enforce)", async () => {
   const tmp = await mkdtemp(path.join(os.tmpdir(), "armorclaude-test-"));
   const config = buildConfig(tmp, { auditEnabled: true, apiKey: "test-key" });

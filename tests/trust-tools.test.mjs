@@ -262,6 +262,23 @@ test("a policy change asks again for a refused plan, and the next call does not 
   assert.equal(await s.hook(bash), null);
 });
 
+// regression: #433
+test("a session that only reads after registering gets its token and its audit rows", async (t) => {
+  const s = await trustSession(t, {});
+  await savePolicyState(path.join(s.dataDir, "policy.json"), {
+    version: 1,
+    policy: forbid("Glob"),
+  });
+  const read = { tool_name: "Read", tool_input: { file_path: "/a" } };
+  await s.callTool("register_intent_plan", {
+    goal: "read",
+    steps: [{ action: "Read", arguments: read.tool_input }],
+  });
+  assert.equal(await s.hook({ hook_event_name: "PreToolUse", ...read }), null);
+  await s.tokenReady();
+  assert.equal(s.record().plan.steps[0].tool, "Read");
+});
+
 // regression: #665
 test("a plan registered after the token expired gets a new token and runs", async (t) => {
   const s = await trustSession(t, {});
@@ -284,6 +301,51 @@ test("a plan registered after the token expired gets a new token and runs", asyn
   assert.equal(await s.hook(bash), null);
   await s.tokenReady();
   assert.notEqual(s.record().intentTokenRaw, expired.intentTokenRaw);
+});
+
+test("a session whose token expired hours ago keeps its plan and its turn count, and still has to register", async (t) => {
+  const s = await trustSession(t, {});
+  await savePolicyState(path.join(s.dataDir, "policy.json"), {
+    version: 1,
+    policy: forbid("Glob"),
+  });
+  await s.callTool("register_intent_plan", LS_PLAN);
+  await s.hook(bash);
+  await s.tokenReady();
+  const file = path.join(s.dataDir, "runtime.json");
+  const runtime = JSON.parse(readFileSync(file, "utf8"));
+  const hoursAgo = Math.floor(Date.now() / 1000) - 7200;
+  Object.assign(runtime.sessions[s.sessionId], {
+    expiresAt: hoursAgo,
+    updatedAt: hoursAgo,
+    turn: 4,
+  });
+  writeFileSync(file, JSON.stringify(runtime));
+
+  await s.hook({ hook_event_name: "UserPromptSubmit", prompt: "go on" });
+  const { turn, intentTokenRaw, keeper, plan } = s.record();
+  assert.deepEqual([turn, intentTokenRaw, keeper], [5, "", undefined]);
+  assert.equal(plan.steps[0].tool, "Bash");
+  const refused = await s.hook(bash);
+  assert.match(refused?.hookSpecificOutput?.permissionDecisionReason, /intent token expired/);
+});
+
+test("under an all-allow policy a session resumed hours after its token expired gets a new token", async (t) => {
+  const s = await trustSession(t, {});
+  await s.hook({ hook_event_name: "UserPromptSubmit", prompt: "list" });
+  await s.callTool("register_intent_plan", LS_PLAN);
+  await s.hook(bash);
+  await s.tokenReady();
+  const file = path.join(s.dataDir, "runtime.json");
+  const runtime = JSON.parse(readFileSync(file, "utf8"));
+  const hoursAgo = Math.floor(Date.now() / 1000) - 7200;
+  Object.assign(runtime.sessions[s.sessionId], { expiresAt: hoursAgo, updatedAt: hoursAgo });
+  writeFileSync(file, JSON.stringify(runtime));
+
+  await s.hook({ hook_event_name: "UserPromptSubmit", prompt: "go on" });
+  assert.equal(await s.hook(bash), null);
+  await s.tokenReady();
+  assert.ok(s.record().expiresAt > hoursAgo + 7200);
 });
 
 const trustAnswer = (body) =>
