@@ -85,6 +85,7 @@ export const REQUEST_CONFIG_KEYS = [
   "orgModeForced",
   "orgModeUnknown",
   "orgModeLogin",
+  "pluginOff",
 ];
 
 const USABLE_KEY = /^ak_(test|live|claw)_/;

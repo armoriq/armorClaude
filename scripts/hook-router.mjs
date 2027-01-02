@@ -68,7 +68,7 @@ async function main() {
   const loaded = loadConfig();
   ensurePrivateDirSync(loaded.dataDir);
   const config = (await pluginTurnedOff({ dataDir: loaded.dataDir }))
-    ? { ...loaded, daemonEnabled: false, usageSyncEnabled: false }
+    ? { ...loaded, pluginOff: true }
     : loaded;
   const rawInput = await readStdin();
   if (!rawInput.trim()) {
